@@ -3,6 +3,7 @@ package services
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -17,9 +18,9 @@ import (
 	"time"
 
 	"appdeck/database"
-	"appdeck/models"
-
-	"gorm.io/gorm"
+	"appdeck/ent"
+	"appdeck/ent/user"
+	"appdeck/ent/usersavedata"
 )
 
 // SaveBlobStore stores and retrieves save-data blobs by key.
@@ -74,7 +75,7 @@ func (l *LocalSaveStore) Delete(key string) error {
 // buildSaveStore resolves a SaveStorageConfig into a SaveBlobStore.
 // "s3" is accepted as a config value (so the admin UI can offer it) but
 // isn't implemented yet, so it falls back to local storage.
-func buildSaveStore(cfg *models.SaveStorageConfig) SaveBlobStore {
+func buildSaveStore(cfg *ent.SaveStorageConfig) SaveBlobStore {
 	return NewLocalSaveStore(cfg.LocalPath)
 }
 
@@ -124,20 +125,20 @@ func (s *SaveDataService) SetStore(store SaveBlobStore) {
 
 // GetStorageConfig returns the admin-configured save storage settings,
 // creating a default (local, "./data/saves") row if none exists yet.
-func (s *SaveDataService) GetStorageConfig() (*models.SaveStorageConfig, error) {
-	var cfg models.SaveStorageConfig
-	result := database.DB.First(&cfg)
-	if result.Error != nil {
-		cfg = models.SaveStorageConfig{
-			Enabled:     true,
-			StorageType: "local",
-			LocalPath:   "./data/saves",
-		}
-		if err := database.DB.Create(&cfg).Error; err != nil {
+func (s *SaveDataService) GetStorageConfig() (*ent.SaveStorageConfig, error) {
+	ctx := context.Background()
+	cfg, err := database.DB.SaveStorageConfig.Query().First(ctx)
+	if err != nil {
+		cfg, err = database.DB.SaveStorageConfig.Create().
+			SetEnabled(true).
+			SetStorageType("local").
+			SetLocalPath("./data/saves").
+			Save(ctx)
+		if err != nil {
 			return nil, fmt.Errorf("failed to create default storage config: %w", err)
 		}
 	}
-	return &cfg, nil
+	return cfg, nil
 }
 
 // IsEnabled reports whether game-save sync is currently turned on. Both the
@@ -156,7 +157,7 @@ func (s *SaveDataService) IsEnabled() bool {
 // UpdateStorageConfig persists new storage settings and immediately swaps
 // the active store to match. storageType "s3" is accepted but resolves to
 // local storage until an S3-backed SaveBlobStore is implemented.
-func (s *SaveDataService) UpdateStorageConfig(enabled bool, storageType, localPath, s3Bucket, s3Region, s3Prefix string) (*models.SaveStorageConfig, error) {
+func (s *SaveDataService) UpdateStorageConfig(enabled bool, storageType, localPath, s3Bucket, s3Region, s3Prefix string) (*ent.SaveStorageConfig, error) {
 	if storageType != "local" && storageType != "s3" {
 		return nil, fmt.Errorf("invalid storage type: %s", storageType)
 	}
@@ -169,33 +170,34 @@ func (s *SaveDataService) UpdateStorageConfig(enabled bool, storageType, localPa
 		return nil, err
 	}
 
-	cfg.Enabled = enabled
-	cfg.StorageType = storageType
-	cfg.LocalPath = localPath
-	cfg.S3Bucket = s3Bucket
-	cfg.S3Region = s3Region
-	cfg.S3Prefix = s3Prefix
-
-	if err := database.DB.Save(cfg).Error; err != nil {
+	updated, err := cfg.Update().
+		SetEnabled(enabled).
+		SetStorageType(storageType).
+		SetLocalPath(localPath).
+		SetS3Bucket(s3Bucket).
+		SetS3Region(s3Region).
+		SetS3Prefix(s3Prefix).
+		Save(context.Background())
+	if err != nil {
 		return nil, fmt.Errorf("failed to update storage config: %w", err)
 	}
 
-	s.SetStore(buildSaveStore(cfg))
-	return cfg, nil
+	s.SetStore(buildSaveStore(updated))
+	return updated, nil
 }
 
 // UploadUserSave stores a user's whole save bundle (every Eden title they
 // have progress in, zipped together). If the content's checksum matches
 // what's already stored, it skips the write entirely.
-func (s *SaveDataService) UploadUserSave(userID string, data []byte) (*models.UserSaveData, error) {
+func (s *SaveDataService) UploadUserSave(userID string, data []byte) (*ent.UserSaveData, error) {
+	ctx := context.Background()
 	checksum := computeChecksum(data)
 
-	var existing models.UserSaveData
-	err := database.DB.Where("user_id = ?", userID).First(&existing).Error
+	existing, err := database.DB.UserSaveData.Query().Where(usersavedata.UserID(userID)).Only(ctx)
 	if err == nil && existing.Checksum == checksum {
-		return &existing, nil
+		return existing, nil
 	}
-	if err != nil && err != gorm.ErrRecordNotFound {
+	if err != nil && !ent.IsNotFound(err) {
 		return nil, err
 	}
 
@@ -204,33 +206,27 @@ func (s *SaveDataService) UploadUserSave(userID string, data []byte) (*models.Us
 		return nil, err
 	}
 
-	now := time.Now()
-	record := existing
-	record.UserID = userID
-	record.StorageKey = key
-	record.SizeBytes = int64(len(data))
-	record.Checksum = checksum
-	record.UpdatedAt = now
-	if record.ID == 0 {
-		record.CreatedAt = now
-		if err := database.DB.Create(&record).Error; err != nil {
-			return nil, err
-		}
-	} else {
-		if err := database.DB.Save(&record).Error; err != nil {
-			return nil, err
-		}
+	if existing != nil {
+		return existing.Update().
+			SetStorageKey(key).
+			SetSizeBytes(int64(len(data))).
+			SetChecksum(checksum).
+			Save(ctx)
 	}
 
-	return &record, nil
+	return database.DB.UserSaveData.Create().
+		SetUserID(userID).
+		SetStorageKey(key).
+		SetSizeBytes(int64(len(data))).
+		SetChecksum(checksum).
+		Save(ctx)
 }
 
 // DownloadUserSave retrieves a user's stored save bundle.
 // Returns (nil, nil, nil) if no save has been uploaded yet.
-func (s *SaveDataService) DownloadUserSave(userID string) (io.ReadCloser, *models.UserSaveData, error) {
-	var record models.UserSaveData
-	err := database.DB.Where("user_id = ?", userID).First(&record).Error
-	if err == gorm.ErrRecordNotFound {
+func (s *SaveDataService) DownloadUserSave(userID string) (io.ReadCloser, *ent.UserSaveData, error) {
+	record, err := database.DB.UserSaveData.Query().Where(usersavedata.UserID(userID)).Only(context.Background())
+	if ent.IsNotFound(err) {
 		return nil, nil, nil
 	}
 	if err != nil {
@@ -241,7 +237,7 @@ func (s *SaveDataService) DownloadUserSave(userID string) (io.ReadCloser, *model
 	if err != nil {
 		return nil, nil, err
 	}
-	return rc, &record, nil
+	return rc, record, nil
 }
 
 // SaveBackupInfo describes a full save-data backup archive, containing
@@ -266,8 +262,8 @@ func (s *SaveDataService) validateBackupFilename(filename string) error {
 // CreateFullBackup bundles every stored save-data blob plus a manifest of
 // their DB metadata into one zip archive -- all users, all games.
 func (s *SaveDataService) CreateFullBackup() (*SaveBackupInfo, error) {
-	var rows []models.UserSaveData
-	if err := database.DB.Find(&rows).Error; err != nil {
+	rows, err := database.DB.UserSaveData.Query().All(context.Background())
+	if err != nil {
 		return nil, fmt.Errorf("failed to list save records: %w", err)
 	}
 
@@ -415,11 +411,17 @@ func (s *SaveDataService) UploadFullBackup(reader io.Reader, originalFilename st
 	return &SaveBackupInfo{Filename: filename, Size: size, CreatedAt: time.Now()}, nil
 }
 
+// manifestRecord mirrors the JSON shape of an ent.UserSaveData for
+// marshaling into/out of the backup manifest (ent structs round-trip fine
+// through encoding/json directly, this alias just documents intent).
+type manifestRecord = ent.UserSaveData
+
 // RestoreFullBackup applies a backup archive: every blob it contains is
 // written back to the active store, and every manifest record is upserted
 // into user_save_data by user_id -- splitting the one bundle archive back
 // into individual per-user blobs so ordinary client downloads keep working.
 func (s *SaveDataService) RestoreFullBackup(filename string) error {
+	ctx := context.Background()
 	if err := s.validateBackupFilename(filename); err != nil {
 		return err
 	}
@@ -431,7 +433,7 @@ func (s *SaveDataService) RestoreFullBackup(filename string) error {
 	}
 	defer zr.Close()
 
-	var manifest []models.UserSaveData
+	var manifest []manifestRecord
 	blobs := make(map[string][]byte)
 
 	for _, f := range zr.File {
@@ -474,15 +476,20 @@ func (s *SaveDataService) RestoreFullBackup(filename string) error {
 			continue
 		}
 
-		var existing models.UserSaveData
-		row := rec
-		if database.DB.Where("user_id = ?", rec.UserID).First(&existing).Error == nil {
-			row.ID = existing.ID
-			row.CreatedAt = existing.CreatedAt
-			database.DB.Save(&row)
+		existing, err := database.DB.UserSaveData.Query().Where(usersavedata.UserID(rec.UserID)).Only(ctx)
+		if err == nil {
+			existing.Update().
+				SetStorageKey(rec.StorageKey).
+				SetSizeBytes(rec.SizeBytes).
+				SetChecksum(rec.Checksum).
+				Save(ctx)
 		} else {
-			row.ID = 0
-			database.DB.Create(&row)
+			database.DB.UserSaveData.Create().
+				SetUserID(rec.UserID).
+				SetStorageKey(rec.StorageKey).
+				SetSizeBytes(rec.SizeBytes).
+				SetChecksum(rec.Checksum).
+				Save(ctx)
 		}
 	}
 
@@ -492,15 +499,18 @@ func (s *SaveDataService) RestoreFullBackup(filename string) error {
 // SaveDataWithDetails is a UserSaveData row enriched with display info for
 // the admin save-storage listing.
 type SaveDataWithDetails struct {
-	models.UserSaveData
+	*ent.UserSaveData
 	UserNickname string `json:"userNickname"`
 }
 
 // ListSaves returns every stored save-data record (one per user), newest
 // first, with the user nickname resolved for display.
 func (s *SaveDataService) ListSaves() ([]SaveDataWithDetails, error) {
-	var rows []models.UserSaveData
-	if err := database.DB.Order("updated_at DESC").Find(&rows).Error; err != nil {
+	ctx := context.Background()
+	rows, err := database.DB.UserSaveData.Query().
+		Order(ent.Desc(usersavedata.FieldUpdatedAt)).
+		All(ctx)
+	if err != nil {
 		return nil, err
 	}
 	if len(rows) == 0 {
@@ -516,8 +526,10 @@ func (s *SaveDataService) ListSaves() ([]SaveDataWithDetails, error) {
 		}
 	}
 
-	var users []models.User
-	database.DB.Select("id, nickname").Where("id IN ?", userIDs).Find(&users)
+	users, _ := database.DB.User.Query().
+		Where(user.IDIn(userIDs...)).
+		Select(user.FieldID, user.FieldNickname).
+		All(ctx)
 	userNicknames := make(map[string]string, len(users))
 	for _, u := range users {
 		userNicknames[u.ID] = u.Nickname

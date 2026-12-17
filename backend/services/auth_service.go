@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"strconv"
@@ -9,6 +10,9 @@ import (
 
 	"appdeck/config"
 	"appdeck/database"
+	"appdeck/ent"
+	"appdeck/ent/loginsession"
+	"appdeck/ent/registereddevice"
 	"appdeck/models"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -41,10 +45,10 @@ type LoginQRCodeResult struct {
 
 // LoginPollResult 登录轮询结果
 type LoginPollResult struct {
-	Status   int          `json:"status"`
-	Token    string       `json:"token,omitempty"`
-	User     *models.User `json:"user,omitempty"`
-	Message  string       `json:"message"`
+	Status  int       `json:"status"`
+	Token   string    `json:"token,omitempty"`
+	User    *ent.User `json:"user,omitempty"`
+	Message string    `json:"message"`
 }
 
 // NewAuthService 创建认证服务
@@ -72,15 +76,12 @@ func (s *AuthService) GenerateLoginQRCode() (*LoginQRCodeResult, error) {
 
 	// 创建登录会话
 	expiresAt := time.Now().Add(time.Duration(expireSeconds) * time.Second)
-	session := &models.LoginSession{
-		ID:        uuid.New().String(),
-		SceneStr:  sceneStr,
-		Status:    models.LoginSessionStatusPending,
-		CreatedAt: time.Now(),
-		ExpiresAt: expiresAt,
-	}
-
-	if err := database.DB.Create(session).Error; err != nil {
+	_, err = database.DB.LoginSession.Create().
+		SetSceneStr(sceneStr).
+		SetStatus(models.LoginSessionStatusPending).
+		SetExpiresAt(expiresAt).
+		Save(context.Background())
+	if err != nil {
 		return nil, fmt.Errorf("failed to create login session: %w", err)
 	}
 
@@ -93,15 +94,16 @@ func (s *AuthService) GenerateLoginQRCode() (*LoginQRCodeResult, error) {
 
 // PollLoginStatus 轮询登录状态
 func (s *AuthService) PollLoginStatus(sceneStr string) (*LoginPollResult, error) {
-	var session models.LoginSession
-	if err := database.DB.Where("scene_str = ?", sceneStr).First(&session).Error; err != nil {
+	ctx := context.Background()
+	session, err := database.DB.LoginSession.Query().Where(loginsession.SceneStr(sceneStr)).Only(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("session not found")
 	}
 
 	// 检查是否过期
 	if session.IsExpired() {
 		// 更新状态为过期
-		database.DB.Model(&session).Update("status", models.LoginSessionStatusExpired)
+		database.DB.LoginSession.UpdateOne(session).SetStatus(models.LoginSessionStatusExpired).Save(ctx)
 		return &LoginPollResult{
 			Status:  models.LoginSessionStatusExpired,
 			Message: "二维码已过期，请重新获取",
@@ -147,6 +149,7 @@ func (s *AuthService) PollLoginStatus(sceneStr string) (*LoginPollResult, error)
 
 // ProcessWechatEvent 处理微信事件（扫码、关注等）
 func (s *AuthService) ProcessWechatEvent(msg *WechatMessage) error {
+	ctx := context.Background()
 	// 只处理扫码事件
 	if msg.MsgType != "event" {
 		return nil
@@ -180,8 +183,8 @@ func (s *AuthService) ProcessWechatEvent(msg *WechatMessage) error {
 
 	// Otherwise, handle normal login session flow
 	// 查找登录会话
-	var session models.LoginSession
-	if err := database.DB.Where("scene_str = ?", sceneStr).First(&session).Error; err != nil {
+	session, err := database.DB.LoginSession.Query().Where(loginsession.SceneStr(sceneStr)).Only(ctx)
+	if err != nil {
 		return fmt.Errorf("session not found: %w", err)
 	}
 
@@ -226,10 +229,11 @@ func (s *AuthService) ProcessWechatEvent(msg *WechatMessage) error {
 	}
 
 	// 更新登录会话
-	session.Status = models.LoginSessionStatusAuthorized
-	session.UserID = &user.ID
-	session.Token = token
-	if err := database.DB.Save(&session).Error; err != nil {
+	if _, err := session.Update().
+		SetStatus(models.LoginSessionStatusAuthorized).
+		SetUserID(user.ID).
+		SetToken(token).
+		Save(ctx); err != nil {
 		return fmt.Errorf("failed to update session: %w", err)
 	}
 
@@ -237,10 +241,10 @@ func (s *AuthService) ProcessWechatEvent(msg *WechatMessage) error {
 }
 
 // GenerateToken 生成JWT token
-func (s *AuthService) GenerateToken(user *models.User) (string, error) {
+func (s *AuthService) GenerateToken(user *ent.User) (string, error) {
 	claims := JWTClaims{
 		UserID:   user.ID,
-		OpenID:   user.OpenID,
+		OpenID:   user.Openid,
 		Nickname: user.Nickname,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(s.jwtExpiry)),
@@ -276,7 +280,7 @@ func (s *AuthService) ValidateToken(tokenString string) (*JWTClaims, error) {
 }
 
 // GetUserFromToken 从token获取用户
-func (s *AuthService) GetUserFromToken(tokenString string) (*models.User, error) {
+func (s *AuthService) GetUserFromToken(tokenString string) (*ent.User, error) {
 	claims, err := s.ValidateToken(tokenString)
 	if err != nil {
 		return nil, err
@@ -287,7 +291,10 @@ func (s *AuthService) GetUserFromToken(tokenString string) (*models.User, error)
 
 // CleanExpiredSessions 清理过期的登录会话
 func (s *AuthService) CleanExpiredSessions() error {
-	return database.DB.Where("expires_at < ?", time.Now()).Delete(&models.LoginSession{}).Error
+	_, err := database.DB.LoginSession.Delete().
+		Where(loginsession.ExpiresAtLT(time.Now())).
+		Exec(context.Background())
+	return err
 }
 
 // GenerateQRURLForDevice generates a QR URL for device binding
@@ -308,6 +315,7 @@ func (s *AuthService) GenerateQRURLForDevice(hostID, machineCode string) string 
 // processParametricBind handles parametric QR bind flow
 // sceneStr format: "bind:{host_id}:{machine_code}" or "bind:{host_id}:{machine_code}:{timestamp}"
 func (s *AuthService) processParametricBind(openID, sceneStr string) error {
+	ctx := context.Background()
 	// Parse scene string — supports 3-part (legacy) or 4-part (with timestamp)
 	parts := strings.Split(sceneStr, ":")
 	if len(parts) < 3 || len(parts) > 4 {
@@ -343,7 +351,7 @@ func (s *AuthService) processParametricBind(openID, sceneStr string) error {
 
 	// Fetch real WeChat user info to get nickname and avatar (same as normal login flow)
 	userInfo, err := s.wechatService.GetUserInfo(openID)
-	var user *models.User
+	var user *ent.User
 	var nickname, avatarURL, unionID string
 
 	if err != nil {
@@ -389,8 +397,10 @@ func (s *AuthService) processParametricBind(openID, sceneStr string) error {
 
 	// Check balance: tenant time balance first, then global balance
 	hasTenantBalance := false
-	var registeredDevice models.RegisteredDevice
-	if err := database.DB.Where("machine_code = ?", machineCode).First(&registeredDevice).Error; err == nil && registeredDevice.TenantID != nil {
+	registeredDevice, rdErr := database.DB.RegisteredDevice.Query().
+		Where(registereddevice.MachineCode(machineCode)).
+		Only(ctx)
+	if rdErr == nil && registeredDevice.TenantID != nil {
 		tenantBalanceService := NewTenantBalanceService()
 		tenantBalance, err := tenantBalanceService.GetBalance(user.ID, *registeredDevice.TenantID)
 		if err == nil && tenantBalance > 0 {
@@ -541,7 +551,7 @@ func (s *AuthService) processParametricBind(openID, sceneStr string) error {
 
 		// Get both balance pools for combined client countdown
 		var tenantBalanceMinutes int
-		if registeredDevice.TenantID != nil {
+		if registeredDevice != nil && registeredDevice.TenantID != nil {
 			tenantBalanceService := NewTenantBalanceService()
 			tb, _ := tenantBalanceService.GetBalance(user.ID, *registeredDevice.TenantID)
 			tenantBalanceMinutes = tb

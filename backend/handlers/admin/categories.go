@@ -3,7 +3,6 @@ package admin
 import (
 	"net/http"
 
-	"appdeck/models"
 	"appdeck/services"
 
 	"github.com/gin-gonic/gin"
@@ -43,7 +42,7 @@ func (h *CategoriesHandler) GetAll(c *gin.Context) {
 // GET /api/v1/admin/categories/:id
 func (h *CategoriesHandler) GetByID(c *gin.Context) {
 	id := c.Param("id")
-	
+
 	category, err := h.categoryService.GetByID(id)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{
@@ -89,15 +88,12 @@ func (h *CategoriesHandler) Create(c *gin.Context) {
 		return
 	}
 
-	category := &models.Category{
-		Name: req.Name,
-	}
-
+	orderNum := 0
 	if req.Order != nil {
-		category.OrderNum = *req.Order
+		orderNum = *req.Order
 	}
 
-	created, err := h.categoryService.Create(category)
+	created, err := h.categoryService.Create(req.Name, orderNum)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
@@ -216,5 +212,3 @@ func (h *CategoriesHandler) Reorder(c *gin.Context) {
 		"message": "排序更新成功",
 	})
 }
-
-

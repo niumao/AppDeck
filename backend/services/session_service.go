@@ -1,16 +1,24 @@
 package services
 
 import (
-	"appdeck/database"
-	"appdeck/logger"
-	"appdeck/models"
+	"context"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
+	"appdeck/database"
+	"appdeck/ent"
+	"appdeck/ent/app"
+	"appdeck/ent/billingsession"
+	"appdeck/ent/billingsessionsegment"
+	"appdeck/ent/deviceclient"
+	"appdeck/ent/planset"
+	"appdeck/ent/rechargeorder"
+	"appdeck/ent/registereddevice"
+	"appdeck/ent/sessionapplog"
+	"appdeck/ent/user"
+	"appdeck/logger"
+	"appdeck/models"
 )
 
 type SessionService struct{}
@@ -19,47 +27,39 @@ func NewSessionService() *SessionService {
 	return &SessionService{}
 }
 
-func (s *SessionService) GetActiveSessions() ([]models.BillingSession, error) {
-	var sessions []models.BillingSession
-	err := database.DB.
-		Preload("User").
-		Preload("Client").
-		Preload("App").
-		Preload("Plan").
-		Where("ended_at IS NULL").
-		Order("started_at DESC").
-		Find(&sessions).Error
-	return sessions, err
+func (s *SessionService) GetActiveSessions() ([]*ent.BillingSession, error) {
+	return database.DB.BillingSession.Query().
+		Where(billingsession.EndedAtIsNil()).
+		WithUser().
+		WithClient().
+		WithApp().
+		WithPlan().
+		Order(ent.Desc(billingsession.FieldStartedAt)).
+		All(context.Background())
 }
 
-func (s *SessionService) GetSessionByID(id string) (*models.BillingSession, error) {
-	var session models.BillingSession
-	err := database.DB.
-		Preload("User").
-		Preload("Client").
-		Preload("App").
-		Preload("Plan").
-		Where("id = ?", id).
-		First(&session).Error
-	if err != nil {
-		return nil, err
-	}
-	return &session, nil
+func (s *SessionService) GetSessionByID(id string) (*ent.BillingSession, error) {
+	return database.DB.BillingSession.Query().
+		Where(billingsession.ID(id)).
+		WithUser().
+		WithClient().
+		WithApp().
+		WithPlan().
+		Only(context.Background())
 }
 
 func (s *SessionService) CreateSession(userID, clientID string, appID *string, planID string) (string, error) {
-	session := models.BillingSession{
-		ID:        uuid.New().String(),
-		UserID:    userID,
-		ClientID:  clientID,
-		AppID:     appID,
-		PlanID:    planID,
-		StartedAt: time.Now(),
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
+	ctx := context.Background()
+	builder := database.DB.BillingSession.Create().
+		SetUserID(userID).
+		SetClientID(clientID).
+		SetPlanID(planID).
+		SetStartedAt(time.Now())
+	if appID != nil {
+		builder = builder.SetAppID(*appID)
 	}
 
-	err := database.DB.Create(&session).Error
+	session, err := builder.Save(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -68,8 +68,8 @@ func (s *SessionService) CreateSession(userID, clientID string, appID *string, p
 }
 
 func (s *SessionService) EndSession(id string) error {
-	var session models.BillingSession
-	err := database.DB.Where("id = ?", id).First(&session).Error
+	ctx := context.Background()
+	session, err := database.DB.BillingSession.Get(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -81,20 +81,19 @@ func (s *SessionService) EndSession(id string) error {
 	now := time.Now()
 	durationSec := int(now.Sub(session.StartedAt).Seconds())
 
-	var plan models.BillingPlan
-	err = database.DB.Where("id = ?", session.PlanID).First(&plan).Error
+	plan, err := database.DB.BillingPlan.Get(ctx, session.PlanID)
 	if err != nil {
 		return err
 	}
 
-	totalCost := s.calculateCost(&plan, durationSec)
+	totalCost := s.calculateCost(plan, durationSec)
 
-	return database.DB.Model(&session).Updates(map[string]interface{}{
-		"ended_at":     now,
-		"duration_sec": durationSec,
-		"total_cost":   totalCost,
-		"updated_at":   now,
-	}).Error
+	_, err = session.Update().
+		SetEndedAt(now).
+		SetDurationSec(durationSec).
+		SetTotalCost(totalCost).
+		Save(ctx)
+	return err
 }
 
 // SessionStartResult represents the result of starting a session
@@ -130,23 +129,24 @@ func (s *SessionService) StartSessionOnBind(userID, clientID string) (*SessionSt
 
 // startSessionInternal is the internal implementation with nullable appID
 func (s *SessionService) startSessionInternal(userID, clientID string, appID *string) (*SessionStartResult, error) {
+	ctx := context.Background()
+
 	// 1. Get user
-	var user models.User
-	err := database.DB.Where("id = ?", userID).First(&user).Error
+	u, err := database.DB.User.Get(ctx, userID)
 	if err != nil {
 		return nil, errors.New("用户不存在")
 	}
 
-	// 2. Get UserClient by clientID to get machine_code
-	var client models.UserClient
-	err = database.DB.Where("id = ?", clientID).First(&client).Error
+	// 2. Get DeviceClient by clientID to get machine_code
+	client, err := database.DB.DeviceClient.Get(ctx, clientID)
 	if err != nil {
 		return nil, errors.New("客户端不存在")
 	}
 
 	// 3. Find RegisteredDevice by machine_code to get tenant_id
-	var device models.RegisteredDevice
-	err = database.DB.Where("machine_code = ?", client.MachineCode).First(&device).Error
+	device, err := database.DB.RegisteredDevice.Query().
+		Where(registereddevice.MachineCode(client.MachineCode)).
+		Only(ctx)
 	if err != nil {
 		return nil, errors.New("设备未注册")
 	}
@@ -176,8 +176,7 @@ func (s *SessionService) startSessionInternal(userID, clientID string, appID *st
 	}
 
 	// 6. Get tenant to check global_enabled
-	var tenant models.Tenant
-	err = database.DB.Where("id = ?", tenantID).First(&tenant).Error
+	t, err := database.DB.Tenant.Get(ctx, tenantID)
 	if err != nil {
 		return nil, errors.New("租户不存在")
 	}
@@ -193,18 +192,17 @@ func (s *SessionService) startSessionInternal(userID, clientID string, appID *st
 		planID = *planSet.StandardPlanID
 		rateSnapshot = 0
 		rateUnitSnapshot = "hour"
-	} else if tenant.GlobalEnabled == 1 && user.HasValidBalance() {
+	} else if t.GlobalEnabled == 1 && u.HasValidBalance() {
 		// Use global balance
 		balanceSource = "global"
 		planID = *planSet.GlobalRatePlanID
-		var globalRatePlan models.BillingPlan
-		err = database.DB.Where("id = ?", *planSet.GlobalRatePlanID).First(&globalRatePlan).Error
+		globalRatePlan, err := database.DB.BillingPlan.Get(ctx, *planSet.GlobalRatePlanID)
 		if err != nil {
 			return nil, errors.New("全局计费方案不存在")
 		}
 		rateSnapshot = globalRatePlan.Rate
 		rateUnitSnapshot = globalRatePlan.Unit
-	} else if tenantBalance.BalanceMinutes <= 0 && tenant.GlobalEnabled == 0 {
+	} else if tenantBalance.BalanceMinutes <= 0 && t.GlobalEnabled == 0 {
 		return nil, errors.New("请先购买本店套餐")
 	} else {
 		return nil, errors.New("余额不足")
@@ -212,49 +210,46 @@ func (s *SessionService) startSessionInternal(userID, clientID string, appID *st
 
 	// 7. Create BillingSession with tenant_id, plan_set_id, plan_id
 	now := time.Now()
-	session := models.BillingSession{
-		ID:        uuid.New().String(),
-		UserID:    userID,
-		ClientID:  clientID,
-		AppID:     appID,
-		PlanID:    planID,
-		TenantID:  tenantID,
-		PlanSetID: planSet.ID,
-		StartedAt: now,
-		CreatedAt: now,
-		UpdatedAt: now,
+	sessionBuilder := database.DB.BillingSession.Create().
+		SetUserID(userID).
+		SetClientID(clientID).
+		SetPlanID(planID).
+		SetTenantID(tenantID).
+		SetPlanSetID(planSet.ID).
+		SetStartedAt(now)
+	if appID != nil {
+		sessionBuilder = sessionBuilder.SetAppID(*appID)
 	}
-
-	err = database.DB.Create(&session).Error
+	session, err := sessionBuilder.Save(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	// 8. Create first BillingSessionSegment
-	segment := models.BillingSessionSegment{
-		ID:               uuid.New().String(),
-		SessionID:        session.ID,
-		BalanceSource:    balanceSource,
-		RateSnapshot:     rateSnapshot,
-		RateUnitSnapshot: rateUnitSnapshot,
-		StartedAt:        now,
-		CreatedAt:        now,
-	}
-
-	err = database.DB.Create(&segment).Error
+	_, err = database.DB.BillingSessionSegment.Create().
+		SetSessionID(session.ID).
+		SetBalanceSource(balanceSource).
+		SetRateSnapshot(rateSnapshot).
+		SetRateUnitSnapshot(rateUnitSnapshot).
+		SetStartedAt(now).
+		Save(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	// 9. Query other active sessions on different devices (before remaining_seconds calc)
-	var otherSessions []models.BillingSession
-	database.DB.Where("user_id = ? AND client_id != ? AND ended_at IS NULL", userID, clientID).
-		Preload("Client").Find(&otherSessions)
+	otherSessions, err := database.DB.BillingSession.Query().
+		Where(billingsession.UserID(userID), billingsession.ClientIDNEQ(clientID), billingsession.EndedAtIsNil()).
+		WithClient().
+		All(ctx)
+	if err != nil {
+		otherSessions = nil
+	}
 	var otherDeviceNames []string
-	for _, s := range otherSessions {
+	for _, os := range otherSessions {
 		name := "未知设备"
-		if s.Client != nil && s.Client.Name != "" {
-			name = s.Client.Name
+		if os.Edges.Client != nil && os.Edges.Client.Name != "" {
+			name = os.Edges.Client.Name
 		}
 		otherDeviceNames = append(otherDeviceNames, name)
 	}
@@ -262,7 +257,7 @@ func (s *SessionService) startSessionInternal(userID, clientID string, appID *st
 
 	// 10. Combined remaining seconds: tenant time + global time, divided by total sessions
 	ratePerSecond := s.getRatePerSecond(rateSnapshot, rateUnitSnapshot)
-	remainingSeconds := combinedRemainingSeconds(tenantBalance.BalanceMinutes, totalSessions, user.GetTotalBalance(), ratePerSecond)
+	remainingSeconds := combinedRemainingSeconds(tenantBalance.BalanceMinutes, totalSessions, u.GetTotalBalance(), ratePerSecond)
 
 	s.scheduleSessionExpiry(clientID, session.ID, userID, remainingSeconds)
 
@@ -271,11 +266,11 @@ func (s *SessionService) startSessionInternal(userID, clientID string, appID *st
 		PlanID:               planID,
 		PlanRateCents:        rateSnapshot,
 		PlanUnit:             rateUnitSnapshot,
-		BalanceCents:         user.GetTotalBalance(),
+		BalanceCents:         u.GetTotalBalance(),
 		RemainingSeconds:     remainingSeconds,
 		BalanceSource:        balanceSource,
 		TenantBalanceMinutes: tenantBalance.BalanceMinutes,
-		GlobalBalanceCents:   user.GetTotalBalance(),
+		GlobalBalanceCents:   u.GetTotalBalance(),
 		OtherSessionCount:    len(otherSessions),
 		OtherDeviceNames:     otherDeviceNames,
 	}, nil
@@ -283,8 +278,10 @@ func (s *SessionService) startSessionInternal(userID, clientID string, appID *st
 
 // Heartbeat processes a session heartbeat and deducts cost
 func (s *SessionService) Heartbeat(sessionID, userID string) (*SessionHeartbeatResult, error) {
-	var session models.BillingSession
-	err := database.DB.Where("id = ? AND user_id = ?", sessionID, userID).First(&session).Error
+	ctx := context.Background()
+	session, err := database.DB.BillingSession.Query().
+		Where(billingsession.ID(sessionID), billingsession.UserID(userID)).
+		Only(ctx)
 	if err != nil {
 		return nil, errors.New("会话不存在或无权限")
 	}
@@ -300,8 +297,7 @@ func (s *SessionService) Heartbeat(sessionID, userID string) (*SessionHeartbeatR
 	}
 
 	// Get user
-	var user models.User
-	err = database.DB.Where("id = ?", userID).First(&user).Error
+	u, err := database.DB.User.Get(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -318,50 +314,51 @@ func (s *SessionService) Heartbeat(sessionID, userID string) (*SessionHeartbeatR
 
 	if segment.BalanceSource == "tenant" {
 		// Tenant balance flow
-		err = database.DB.Transaction(func(tx *gorm.DB) error {
+		err = ent.WithTx(ctx, database.DB, func(tx *ent.Tx) error {
 			// Lock session row to prevent race with EndSessionsByClientID
-			var lockedSession models.BillingSession
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-				Where("id = ? AND ended_at IS NULL", sessionID).
-				First(&lockedSession).Error; err != nil {
+			lockedSession, err := tx.BillingSession.Query().
+				Where(billingsession.ID(sessionID), billingsession.EndedAtIsNil()).
+				ForUpdate().
+				Only(ctx)
+			if err != nil {
 				return errors.New("会话已结束")
 			}
 
 			// Deduct 1 minute from tenant balance (with FIFO tracking)
-			err := tenantBalanceService.DeductMinute(tx, userID, session.TenantID)
+			err = tenantBalanceService.DeductMinute(tx, ctx, userID, session.TenantID)
 			if err != nil {
 				// Balance exhausted - check if can switch to global
-				var tenant models.Tenant
-				tx.Where("id = ?", session.TenantID).First(&tenant)
+				tnt, _ := tx.Tenant.Get(ctx, session.TenantID)
 
-				if tenant.GlobalEnabled == 1 && user.HasValidBalance() {
+				if tnt != nil && tnt.GlobalEnabled == 1 && u.HasValidBalance() {
 					// Close current segment
-					tx.Model(segment).Updates(map[string]interface{}{
-						"ended_at":     now,
-						"duration_sec": segment.DurationSec + elapsed,
-					})
+					tx.BillingSessionSegment.UpdateOneID(segment.ID).
+						SetEndedAt(now).
+						SetDurationSec(segment.DurationSec + elapsed).
+						Save(ctx)
 
 					// Get global rate plan
-					var planSet models.PlanSet
-					tx.Preload("GlobalRatePlan").Where("id = ?", session.PlanSetID).First(&planSet)
-					if planSet.GlobalRatePlan == nil {
+					planSet, perr := tx.PlanSet.Query().
+						Where(planset.ID(session.PlanSetID)).
+						WithGlobalRatePlan().
+						Only(ctx)
+					if perr != nil || planSet.Edges.GlobalRatePlan == nil {
 						return errors.New("全局计费方案不存在")
 					}
 
 					// Create new segment with global balance
-					newSegment := models.BillingSessionSegment{
-						ID:               uuid.New().String(),
-						SessionID:        sessionID,
-						BalanceSource:    "global",
-						RateSnapshot:     planSet.GlobalRatePlan.Rate,
-						RateUnitSnapshot: planSet.GlobalRatePlan.Unit,
-						StartedAt:        now,
-						CreatedAt:        now,
-					}
-					tx.Create(&newSegment)
+					tx.BillingSessionSegment.Create().
+						SetSessionID(sessionID).
+						SetBalanceSource("global").
+						SetRateSnapshot(planSet.Edges.GlobalRatePlan.Rate).
+						SetRateUnitSnapshot(planSet.Edges.GlobalRatePlan.Unit).
+						SetStartedAt(now).
+						Save(ctx)
 
 					// Update session plan_id to global rate plan
-					tx.Model(&lockedSession).Update("plan_id", planSet.GlobalRatePlan.ID)
+					tx.BillingSession.UpdateOneID(lockedSession.ID).
+						SetPlanID(planSet.Edges.GlobalRatePlan.ID).
+						Save(ctx)
 
 					return nil
 				}
@@ -371,16 +368,16 @@ func (s *SessionService) Heartbeat(sessionID, userID string) (*SessionHeartbeatR
 			}
 
 			// Update session
-			tx.Model(&lockedSession).Updates(map[string]interface{}{
-				"tenant_minutes_consumed": gorm.Expr("tenant_minutes_consumed + 1"),
-				"duration_sec":            gorm.Expr("duration_sec + ?", elapsed),
-			})
+			tx.BillingSession.UpdateOneID(lockedSession.ID).
+				AddTenantMinutesConsumed(1).
+				AddDurationSec(elapsed).
+				Save(ctx)
 
 			// Update segment
-			tx.Model(segment).Updates(map[string]interface{}{
-				"minutes_consumed": gorm.Expr("minutes_consumed + 1"),
-				"duration_sec":     gorm.Expr("duration_sec + ?", elapsed),
-			})
+			tx.BillingSessionSegment.UpdateOneID(segment.ID).
+				AddMinutesConsumed(1).
+				AddDurationSec(elapsed).
+				Save(ctx)
 
 			return nil
 		})
@@ -388,7 +385,7 @@ func (s *SessionService) Heartbeat(sessionID, userID string) (*SessionHeartbeatR
 		if err != nil {
 			if err.Error() == "tenant_balance_exhausted" {
 				// Force end session
-				s.forceEndSessionDualBalance(sessionID, userID, &session)
+				s.forceEndSessionDualBalance(sessionID, userID, session)
 				return nil, errors.New("余额不足，会话已自动结束")
 			}
 			return nil, err
@@ -396,7 +393,7 @@ func (s *SessionService) Heartbeat(sessionID, userID string) (*SessionHeartbeatR
 
 		// Refresh balances
 		tenantBalance, _ = tenantBalanceService.GetBalance(userID, session.TenantID)
-		database.DB.Where("id = ?", userID).First(&user)
+		u, _ = database.DB.User.Get(ctx, userID)
 
 		// Balance update is delivered via the HTTP heartbeat response;
 		// the Wails BillingService emits ws:balance-update locally.
@@ -404,180 +401,186 @@ func (s *SessionService) Heartbeat(sessionID, userID string) (*SessionHeartbeatR
 		// Count other active sessions to divide remaining time
 		hbTotalSessions := 1 + s.countOtherActiveSessions(userID, sessionID)
 		hbRate := s.getRatePerSecond(segment.RateSnapshot, segment.RateUnitSnapshot)
-		remainingSeconds := combinedRemainingSeconds(tenantBalance, hbTotalSessions, user.GetTotalBalance(), hbRate)
+		remainingSeconds := combinedRemainingSeconds(tenantBalance, hbTotalSessions, u.GetTotalBalance(), hbRate)
 
 		if remainingSeconds <= 0 {
 			// Tenant balance landed exactly on a whole-minute boundary with no global
 			// fallback left -- end now instead of leaving the session to hang until the
 			// next tick would find DeductMinute failing.
-			s.forceEndSessionDualBalance(sessionID, userID, &session)
+			s.forceEndSessionDualBalance(sessionID, userID, session)
 			return nil, errors.New("余额不足，会话已自动结束")
 		}
 
 		durationSec := int(now.Sub(session.StartedAt).Seconds())
 
 		return &SessionHeartbeatResult{
-			BalanceCents:         user.GetTotalBalance(),
+			BalanceCents:         u.GetTotalBalance(),
 			RemainingSeconds:     remainingSeconds,
 			DurationSeconds:      durationSec,
 			CostCents:            0,
 			BalanceSource:        "tenant",
 			TenantBalanceMinutes: tenantBalance,
-			GlobalBalanceCents:   user.GetTotalBalance(),
+			GlobalBalanceCents:   u.GetTotalBalance(),
 		}, nil
 
-	} else {
-		// Global balance flow
-		ratePerSecond := s.getRatePerSecond(segment.RateSnapshot, segment.RateUnitSnapshot)
-		costCents := int(float64(elapsed) * ratePerSecond)
-		if costCents < 1 {
-			costCents = 1 // Minimum 1 cent per heartbeat
-		}
-
-		var realDeducted, bonusDeducted int
-		var shouldForceEnd bool
-
-		err = database.DB.Transaction(func(tx *gorm.DB) error {
-			// Lock session row to prevent race with EndSessionsByClientID
-			var lockedSession models.BillingSession
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-				Where("id = ? AND ended_at IS NULL", sessionID).
-				First(&lockedSession).Error; err != nil {
-				return errors.New("会话已结束")
-			}
-
-			// Lock user row
-			var lockedUser models.User
-			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", userID).First(&lockedUser).Error
-			if err != nil {
-				return err
-			}
-
-			totalBalance := lockedUser.BalanceCents + lockedUser.BonusBalanceCents
-			if totalBalance <= 0 {
-				// Balance fully exhausted - end session (nothing to deduct, safe to rollback)
-				return errors.New("global_balance_exhausted")
-			}
-
-			// If remaining balance is less than heartbeat cost, deduct whatever is left
-			// and end the session after the transaction commits.
-			// NOTE: We must NOT return an error here because GORM rolls back on error,
-			// which would undo the balance deduction and cause an infinite login loop.
-			if totalBalance < costCents {
-				costCents = totalBalance
-				shouldForceEnd = true
-			}
-
-			// Two-tier deduction: real first, then bonus
-			newBalance := lockedUser.BalanceCents
-			newBonusBalance := lockedUser.BonusBalanceCents
-			remaining := costCents
-
-			if newBalance > 0 {
-				if newBalance >= remaining {
-					realDeducted = remaining
-					newBalance -= remaining
-					remaining = 0
-				} else {
-					realDeducted = newBalance
-					remaining -= newBalance
-					newBalance = 0
-				}
-			}
-
-			if remaining > 0 {
-				bonusDeducted = remaining
-				newBonusBalance -= remaining
-			}
-
-			// Update user balance
-			tx.Model(&lockedUser).Updates(map[string]interface{}{
-				"balance_cents":       newBalance,
-				"bonus_balance_cents": newBonusBalance,
-			})
-
-			// FIFO: decrement real_cents_remaining on oldest global order
-			if realDeducted > 0 {
-				remainingReal := realDeducted
-				var orders []models.RechargeOrder
-				tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-					Where("scope = 'global' AND user_id = ? AND status = ? AND real_cents_remaining > 0", userID, models.RechargeOrderStatusPaid).
-					Order("created_at ASC").
-					Find(&orders)
-				for i := range orders {
-					if remainingReal <= 0 {
-						break
-					}
-					deduct := remainingReal
-					if deduct > orders[i].RealCentsRemaining {
-						deduct = orders[i].RealCentsRemaining
-					}
-					tx.Model(&orders[i]).Update("real_cents_remaining", gorm.Expr("real_cents_remaining - ?", deduct))
-					remainingReal -= deduct
-				}
-			}
-
-			// Update session
-			tx.Model(&lockedSession).Updates(map[string]interface{}{
-				"global_real_cents_consumed":  gorm.Expr("global_real_cents_consumed + ?", realDeducted),
-				"global_bonus_cents_consumed": gorm.Expr("global_bonus_cents_consumed + ?", bonusDeducted),
-				"duration_sec":                gorm.Expr("duration_sec + ?", elapsed),
-			})
-
-			// Update segment
-			tx.Model(segment).Updates(map[string]interface{}{
-				"real_cents_consumed":  gorm.Expr("real_cents_consumed + ?", realDeducted),
-				"bonus_cents_consumed": gorm.Expr("bonus_cents_consumed + ?", bonusDeducted),
-				"duration_sec":         gorm.Expr("duration_sec + ?", elapsed),
-			})
-
-			// Return nil so the transaction COMMITS (deduction persists)
-			return nil
-		})
-
-		if err != nil {
-			if err.Error() == "global_balance_exhausted" {
-				s.forceEndSessionDualBalance(sessionID, userID, &session)
-				return nil, errors.New("余额不足，会话已自动结束")
-			}
-			return nil, err
-		}
-
-		// Force-end AFTER transaction committed so the final deduction is persisted
-		if shouldForceEnd {
-			s.forceEndSessionDualBalance(sessionID, userID, &session)
-			return nil, errors.New("余额不足，会话已自动结束")
-		}
-
-		// Refresh balances
-		database.DB.Where("id = ?", userID).First(&user)
-
-		// Balance update is delivered via the HTTP heartbeat response;
-		// the Wails BillingService emits ws:balance-update locally.
-
-		ratePerSecond = s.getRatePerSecond(segment.RateSnapshot, segment.RateUnitSnapshot)
-
-		// Divide by total active sessions for this user
-		hbTotalGlobal := 1 + s.countOtherActiveSessions(userID, sessionID)
-		remainingSeconds := combinedRemainingSeconds(tenantBalance, hbTotalGlobal, user.GetTotalBalance(), ratePerSecond)
-
-		if remainingSeconds <= 0 {
-			s.forceEndSessionDualBalance(sessionID, userID, &session)
-			return nil, errors.New("余额不足，会话已自动结束")
-		}
-
-		durationSec := int(now.Sub(session.StartedAt).Seconds())
-
-		return &SessionHeartbeatResult{
-			BalanceCents:         user.GetTotalBalance(),
-			RemainingSeconds:     remainingSeconds,
-			DurationSeconds:      durationSec,
-			CostCents:            costCents,
-			BalanceSource:        "global",
-			TenantBalanceMinutes: tenantBalance,
-			GlobalBalanceCents:   user.GetTotalBalance(),
-		}, nil
 	}
+
+	// Global balance flow
+	ratePerSecond := s.getRatePerSecond(segment.RateSnapshot, segment.RateUnitSnapshot)
+	costCents := int(float64(elapsed) * ratePerSecond)
+	if costCents < 1 {
+		costCents = 1 // Minimum 1 cent per heartbeat
+	}
+
+	var realDeducted, bonusDeducted int
+	var shouldForceEnd bool
+
+	err = ent.WithTx(ctx, database.DB, func(tx *ent.Tx) error {
+		// Lock session row to prevent race with EndSessionsByClientID
+		_, err := tx.BillingSession.Query().
+			Where(billingsession.ID(sessionID), billingsession.EndedAtIsNil()).
+			ForUpdate().
+			Only(ctx)
+		if err != nil {
+			return errors.New("会话已结束")
+		}
+
+		// Lock user row
+		lockedUser, err := tx.User.Query().Where(user.ID(userID)).ForUpdate().Only(ctx)
+		if err != nil {
+			return err
+		}
+
+		totalBalance := lockedUser.BalanceCents + lockedUser.BonusBalanceCents
+		if totalBalance <= 0 {
+			// Balance fully exhausted - end session (nothing to deduct, safe to rollback)
+			return errors.New("global_balance_exhausted")
+		}
+
+		// If remaining balance is less than heartbeat cost, deduct whatever is left
+		// and end the session after the transaction commits.
+		// NOTE: We must NOT return an error here because that would roll back the
+		// transaction, which would undo the balance deduction and cause an infinite
+		// login loop.
+		if totalBalance < costCents {
+			costCents = totalBalance
+			shouldForceEnd = true
+		}
+
+		// Two-tier deduction: real first, then bonus
+		newBalance := lockedUser.BalanceCents
+		newBonusBalance := lockedUser.BonusBalanceCents
+		remaining := costCents
+
+		if newBalance > 0 {
+			if newBalance >= remaining {
+				realDeducted = remaining
+				newBalance -= remaining
+				remaining = 0
+			} else {
+				realDeducted = newBalance
+				remaining -= newBalance
+				newBalance = 0
+			}
+		}
+
+		if remaining > 0 {
+			bonusDeducted = remaining
+			newBonusBalance -= remaining
+		}
+
+		// Update user balance
+		lockedUser.Update().
+			SetBalanceCents(newBalance).
+			SetBonusBalanceCents(newBonusBalance).
+			Save(ctx)
+
+		// FIFO: decrement real_cents_remaining on oldest global order
+		if realDeducted > 0 {
+			remainingReal := realDeducted
+			orders, _ := tx.RechargeOrder.Query().
+				Where(
+					rechargeorder.Scope("global"),
+					rechargeorder.UserID(userID),
+					rechargeorder.Status(models.RechargeOrderStatusPaid),
+					rechargeorder.RealCentsRemainingGT(0),
+				).
+				Order(ent.Asc(rechargeorder.FieldCreatedAt)).
+				ForUpdate().
+				All(ctx)
+			for _, o := range orders {
+				if remainingReal <= 0 {
+					break
+				}
+				deduct := remainingReal
+				if deduct > o.RealCentsRemaining {
+					deduct = o.RealCentsRemaining
+				}
+				o.Update().AddRealCentsRemaining(-deduct).Save(ctx)
+				remainingReal -= deduct
+			}
+		}
+
+		// Update session
+		tx.BillingSession.UpdateOneID(sessionID).
+			AddGlobalRealCentsConsumed(realDeducted).
+			AddGlobalBonusCentsConsumed(bonusDeducted).
+			AddDurationSec(elapsed).
+			Save(ctx)
+
+		// Update segment
+		tx.BillingSessionSegment.UpdateOneID(segment.ID).
+			AddRealCentsConsumed(realDeducted).
+			AddBonusCentsConsumed(bonusDeducted).
+			AddDurationSec(elapsed).
+			Save(ctx)
+
+		// Return nil so the transaction COMMITS (deduction persists)
+		return nil
+	})
+
+	if err != nil {
+		if err.Error() == "global_balance_exhausted" {
+			s.forceEndSessionDualBalance(sessionID, userID, session)
+			return nil, errors.New("余额不足，会话已自动结束")
+		}
+		return nil, err
+	}
+
+	// Force-end AFTER transaction committed so the final deduction is persisted
+	if shouldForceEnd {
+		s.forceEndSessionDualBalance(sessionID, userID, session)
+		return nil, errors.New("余额不足，会话已自动结束")
+	}
+
+	// Refresh balances
+	u, _ = database.DB.User.Get(ctx, userID)
+
+	// Balance update is delivered via the HTTP heartbeat response;
+	// the Wails BillingService emits ws:balance-update locally.
+
+	ratePerSecond = s.getRatePerSecond(segment.RateSnapshot, segment.RateUnitSnapshot)
+
+	// Divide by total active sessions for this user
+	hbTotalGlobal := 1 + s.countOtherActiveSessions(userID, sessionID)
+	remainingSeconds := combinedRemainingSeconds(tenantBalance, hbTotalGlobal, u.GetTotalBalance(), ratePerSecond)
+
+	if remainingSeconds <= 0 {
+		s.forceEndSessionDualBalance(sessionID, userID, session)
+		return nil, errors.New("余额不足，会话已自动结束")
+	}
+
+	durationSec := int(now.Sub(session.StartedAt).Seconds())
+
+	return &SessionHeartbeatResult{
+		BalanceCents:         u.GetTotalBalance(),
+		RemainingSeconds:     remainingSeconds,
+		DurationSeconds:      durationSec,
+		CostCents:            costCents,
+		BalanceSource:        "global",
+		TenantBalanceMinutes: tenantBalance,
+		GlobalBalanceCents:   u.GetTotalBalance(),
+	}, nil
 }
 
 // runSessionTick runs one billing heartbeat for a session and, if the session is still active
@@ -600,10 +603,10 @@ func (s *SessionService) runSessionTick(hostID, machineCode, sessionID, userID s
 }
 
 // getActiveSegment returns the active segment for a session
-func (s *SessionService) getActiveSegment(sessionID string) (*models.BillingSessionSegment, error) {
-	var segment models.BillingSessionSegment
-	err := database.DB.Where("session_id = ? AND ended_at IS NULL", sessionID).First(&segment).Error
-	return &segment, err
+func (s *SessionService) getActiveSegment(sessionID string) (*ent.BillingSessionSegment, error) {
+	return database.DB.BillingSessionSegment.Query().
+		Where(billingsessionsegment.SessionID(sessionID), billingsessionsegment.EndedAtIsNil()).
+		Only(context.Background())
 }
 
 // scheduleSessionExpiry (re)schedules a session's next billing tick so it fires at most 60s out,
@@ -611,8 +614,11 @@ func (s *SessionService) getActiveSegment(sessionID string) (*models.BillingSess
 // started (from startSessionInternal, or a recharge pushing the cutoff further out) and how each
 // tick reschedules itself (via runSessionTick) once Heartbeat reports the balance still active.
 func (s *SessionService) scheduleSessionExpiry(clientID, sessionID, userID string, remainingSeconds int) {
-	var client models.UserClient
-	if err := database.DB.Select("host_id", "machine_code").Where("id = ?", clientID).First(&client).Error; err != nil {
+	client, err := database.DB.DeviceClient.Query().
+		Where(deviceclient.ID(clientID)).
+		Select(deviceclient.FieldHostID, deviceclient.FieldMachineCode).
+		Only(context.Background())
+	if err != nil {
 		return
 	}
 	s.scheduleSessionExpiryForDevice(client.HostID, client.MachineCode, sessionID, userID, remainingSeconds)
@@ -656,18 +662,21 @@ func (s *SessionService) scheduleSessionExpiryForDevice(hostID, machineCode, ses
 // via logout, a previous exhaustion, etc.) before force-ending it. Used where a caller needs
 // to end a session by ID without already having it loaded.
 func (s *SessionService) endSessionIfStillActive(sessionID, userID string) {
-	var session models.BillingSession
-	if err := database.DB.Where("id = ? AND user_id = ?", sessionID, userID).First(&session).Error; err != nil {
+	session, err := database.DB.BillingSession.Query().
+		Where(billingsession.ID(sessionID), billingsession.UserID(userID)).
+		Only(context.Background())
+	if err != nil {
 		return
 	}
 	if session.EndedAt != nil {
 		return
 	}
-	s.forceEndSessionDualBalance(sessionID, userID, &session)
+	s.forceEndSessionDualBalance(sessionID, userID, session)
 }
 
 // forceEndSessionDualBalance force-ends a session when balance is exhausted (dual-balance version)
-func (s *SessionService) forceEndSessionDualBalance(sessionID, userID string, session *models.BillingSession) {
+func (s *SessionService) forceEndSessionDualBalance(sessionID, userID string, session *ent.BillingSession) {
+	ctx := context.Background()
 	now := time.Now()
 	durationSec := int(now.Sub(session.StartedAt).Seconds())
 
@@ -681,30 +690,25 @@ func (s *SessionService) forceEndSessionDualBalance(sessionID, userID string, se
 	// Close active segment
 	segment, err := s.getActiveSegment(sessionID)
 	if err == nil {
-		database.DB.Model(segment).Updates(map[string]interface{}{
-			"ended_at":     now,
-			"duration_sec": int(now.Sub(segment.StartedAt).Seconds()),
-		})
+		segment.Update().
+			SetEndedAt(now).
+			SetDurationSec(int(now.Sub(segment.StartedAt).Seconds())).
+			Save(ctx)
 	}
 
 	// Calculate total cost from all segments
-	var totalCost int
-	database.DB.Model(&models.BillingSessionSegment{}).
-		Where("session_id = ?", sessionID).
-		Select("SUM(real_cents_consumed + bonus_cents_consumed)").
-		Row().Scan(&totalCost)
+	totalCost := s.sumSegmentCosts(sessionID)
 
 	// Update session as ended
-	database.DB.Model(&session).Updates(map[string]interface{}{
-		"ended_at":     now,
-		"duration_sec": durationSec,
-		"total_cost":   totalCost,
-		"updated_at":   now,
-	})
+	session.Update().
+		SetEndedAt(now).
+		SetDurationSec(durationSec).
+		SetTotalCost(totalCost).
+		Save(ctx)
 
 	// Get client info for WebSocket push
-	var client models.UserClient
-	if database.DB.Where("id = ?", session.ClientID).First(&client).Error == nil {
+	client, err := database.DB.DeviceClient.Get(ctx, session.ClientID)
+	if err == nil {
 		// Clear ActiveSessionID so the billing ticker skips this device
 		deviceStateService := GetDeviceStateService()
 		deviceStateService.SetActiveSession(client.HostID, client.MachineCode, "")
@@ -751,13 +755,31 @@ func (s *SessionService) forceEndSessionDualBalance(sessionID, userID string, se
 	}
 }
 
+// sumSegmentCosts sums real_cents_consumed + bonus_cents_consumed across all
+// segments of a session. Segment counts per session are small, so summing in
+// Go avoids needing ent's lower-level aggregate query API.
+func (s *SessionService) sumSegmentCosts(sessionID string) int {
+	segments, err := database.DB.BillingSessionSegment.Query().
+		Where(billingsessionsegment.SessionID(sessionID)).
+		All(context.Background())
+	if err != nil {
+		return 0
+	}
+	total := 0
+	for _, seg := range segments {
+		total += seg.RealCentsConsumed + seg.BonusCentsConsumed
+	}
+	return total
+}
+
 // EndSessionsByDevice ends all active sessions for a device (triggered by WS disconnect)
 func (s *SessionService) EndSessionsByDevice(hostID, machineCode, reason string) error {
 	GetDeviceStateService().ClearSessionExpiry(hostID, machineCode)
 
-	// Find UserClient by host_id and machine_code
-	var client models.UserClient
-	err := database.DB.Where("host_id = ? AND machine_code = ?", hostID, machineCode).First(&client).Error
+	// Find DeviceClient by host_id and machine_code
+	client, err := database.DB.DeviceClient.Query().
+		Where(deviceclient.HostID(hostID), deviceclient.MachineCode(machineCode)).
+		Only(context.Background())
 	if err != nil {
 		// No client found, nothing to clean up
 		return nil
@@ -783,21 +805,36 @@ func requestSaveUploadIfNeeded(clientID, sessionID string) {
 		return
 	}
 
-	var edenLaunchCount int64
-	if err := database.DB.Model(&models.SessionAppLog{}).
-		Joins("JOIN apps ON apps.id = session_app_logs.app_id").
-		Where("session_app_logs.session_id = ? AND apps.launch_type = ?", sessionID, "eden").
-		Count(&edenLaunchCount).Error; err != nil || edenLaunchCount == 0 {
+	ctx := context.Background()
+	appLogs, err := database.DB.SessionAppLog.Query().
+		Where(sessionapplog.SessionID(sessionID)).
+		Select(sessionapplog.FieldAppID).
+		All(ctx)
+	if err != nil || len(appLogs) == 0 {
+		return
+	}
+	appIDs := make([]string, len(appLogs))
+	for i, l := range appLogs {
+		appIDs[i] = l.AppID
+	}
+
+	edenCount, err := database.DB.App.Query().
+		Where(app.IDIn(appIDs...), app.LaunchType("eden")).
+		Count(ctx)
+	if err != nil || edenCount == 0 {
 		return // no Eden title was played this session
 	}
 
-	var session models.BillingSession
-	if err := database.DB.Select("user_id").Where("id = ?", sessionID).First(&session).Error; err != nil {
+	session, err := database.DB.BillingSession.Query().
+		Where(billingsession.ID(sessionID)).
+		Select(billingsession.FieldUserID).
+		Only(ctx)
+	if err != nil {
 		return
 	}
 
-	var client models.UserClient
-	if err := database.DB.Where("id = ?", clientID).First(&client).Error; err != nil {
+	client, err := database.DB.DeviceClient.Get(ctx, clientID)
+	if err != nil {
 		return
 	}
 
@@ -808,11 +845,12 @@ func requestSaveUploadIfNeeded(clientID, sessionID string) {
 
 // EndSessionsByClientID ends all active sessions for a client (cleanup method)
 func (s *SessionService) EndSessionsByClientID(clientID, reason string) error {
+	ctx := context.Background()
+
 	// Find all active session IDs for this client (lightweight query)
-	var sessionIDs []string
-	err := database.DB.Model(&models.BillingSession{}).
-		Where("client_id = ? AND ended_at IS NULL", clientID).
-		Pluck("id", &sessionIDs).Error
+	sessionIDs, err := database.DB.BillingSession.Query().
+		Where(billingsession.ClientID(clientID), billingsession.EndedAtIsNil()).
+		IDs(ctx)
 	if err != nil {
 		return err
 	}
@@ -834,14 +872,14 @@ func (s *SessionService) EndSessionsByClientID(clientID, reason string) error {
 	// End each session with proper locking to prevent race with heartbeat
 	for _, sessionID := range sessionIDs {
 		// Use a transaction with row-level locking to prevent heartbeat race condition
-		err := database.DB.Transaction(func(tx *gorm.DB) error {
+		err := ent.WithTx(ctx, database.DB, func(tx *ent.Tx) error {
 			// Lock the session row with FOR UPDATE to block concurrent heartbeat updates
-			var session models.BillingSession
-			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-				Where("id = ? AND ended_at IS NULL", sessionID).
-				First(&session).Error
+			session, err := tx.BillingSession.Query().
+				Where(billingsession.ID(sessionID), billingsession.EndedAtIsNil()).
+				ForUpdate().
+				Only(ctx)
 			if err != nil {
-				if err == gorm.ErrRecordNotFound {
+				if ent.IsNotFound(err) {
 					// Session already ended by another thread (e.g., balance exhaustion)
 					return nil
 				}
@@ -852,29 +890,32 @@ func (s *SessionService) EndSessionsByClientID(clientID, reason string) error {
 			durationSec := int(now.Sub(session.StartedAt).Seconds())
 
 			// Close active segment
-			var segment models.BillingSessionSegment
-			err = tx.Where("session_id = ? AND ended_at IS NULL", sessionID).First(&segment).Error
+			segment, err := tx.BillingSessionSegment.Query().
+				Where(billingsessionsegment.SessionID(sessionID), billingsessionsegment.EndedAtIsNil()).
+				Only(ctx)
 			if err == nil {
-				tx.Model(&segment).Updates(map[string]interface{}{
-					"ended_at":     now,
-					"duration_sec": int(now.Sub(segment.StartedAt).Seconds()),
-				})
+				segment.Update().
+					SetEndedAt(now).
+					SetDurationSec(int(now.Sub(segment.StartedAt).Seconds())).
+					Save(ctx)
 			}
 
 			// Calculate total cost from all segments
-			var totalCost int
-			tx.Model(&models.BillingSessionSegment{}).
-				Where("session_id = ?", sessionID).
-				Select("SUM(real_cents_consumed + bonus_cents_consumed)").
-				Row().Scan(&totalCost)
+			segments, _ := tx.BillingSessionSegment.Query().
+				Where(billingsessionsegment.SessionID(sessionID)).
+				All(ctx)
+			totalCost := 0
+			for _, seg := range segments {
+				totalCost += seg.RealCentsConsumed + seg.BonusCentsConsumed
+			}
 
 			// Update session to mark as ended
-			return tx.Model(&session).Updates(map[string]interface{}{
-				"ended_at":     now,
-				"duration_sec": durationSec,
-				"total_cost":   totalCost,
-				"updated_at":   now,
-			}).Error
+			_, err = session.Update().
+				SetEndedAt(now).
+				SetDurationSec(durationSec).
+				SetTotalCost(totalCost).
+				Save(ctx)
+			return err
 		})
 
 		if err != nil {
@@ -887,77 +928,56 @@ func (s *SessionService) EndSessionsByClientID(clientID, reason string) error {
 }
 
 // GetActiveSessionByClientID returns active session for a client (if any)
-func (s *SessionService) GetActiveSessionByClientID(clientID string) (*models.BillingSession, error) {
-	var session models.BillingSession
-	err := database.DB.
-		Preload("User").
-		Preload("Client").
-		Preload("App").
-		Preload("Plan").
-		Where("client_id = ? AND ended_at IS NULL", clientID).
-		First(&session).Error
-
-	if err != nil {
-		return nil, err
-	}
-	return &session, nil
+func (s *SessionService) GetActiveSessionByClientID(clientID string) (*ent.BillingSession, error) {
+	return database.DB.BillingSession.Query().
+		Where(billingsession.ClientID(clientID), billingsession.EndedAtIsNil()).
+		WithUser().
+		WithClient().
+		WithApp().
+		WithPlan().
+		Only(context.Background())
 }
 
 // GetActiveSessionByUserID returns active session for a user (if any)
-func (s *SessionService) GetActiveSessionByUserID(userID string) (*models.BillingSession, error) {
-	var session models.BillingSession
-	err := database.DB.
-		Preload("User").
-		Preload("Client").
-		Preload("App").
-		Preload("Plan").
-		Where("user_id = ? AND ended_at IS NULL", userID).
-		First(&session).Error
-
-	if err != nil {
-		return nil, err
-	}
-	return &session, nil
+func (s *SessionService) GetActiveSessionByUserID(userID string) (*ent.BillingSession, error) {
+	return database.DB.BillingSession.Query().
+		Where(billingsession.UserID(userID), billingsession.EndedAtIsNil()).
+		WithUser().
+		WithClient().
+		WithApp().
+		WithPlan().
+		Only(context.Background())
 }
 
 // CloseOrphanedSessions closes all sessions and segments left open from a previous server run.
 // Should be called on startup before the billing ticker begins.
 func (s *SessionService) CloseOrphanedSessions() error {
+	ctx := context.Background()
 	now := time.Now()
 
 	// Close orphaned segments first
-	if err := database.DB.Model(&models.BillingSessionSegment{}).
-		Where("ended_at IS NULL").
-		Updates(map[string]interface{}{
-			"ended_at": now,
-		}).Error; err != nil {
+	if _, err := database.DB.BillingSessionSegment.Update().
+		Where(billingsessionsegment.EndedAtIsNil()).
+		SetEndedAt(now).
+		Save(ctx); err != nil {
 		return err
 	}
 
 	// Close orphaned sessions, computing total_cost from segments
-	var sessions []models.BillingSession
-	if err := database.DB.Where("ended_at IS NULL").Find(&sessions).Error; err != nil {
+	sessions, err := database.DB.BillingSession.Query().Where(billingsession.EndedAtIsNil()).All(ctx)
+	if err != nil {
 		return err
 	}
 
 	for _, session := range sessions {
 		durationSec := int(now.Sub(session.StartedAt).Seconds())
+		totalCost := s.sumSegmentCosts(session.ID)
 
-		var totalCost int
-		row := database.DB.Model(&models.BillingSessionSegment{}).
-			Where("session_id = ?", session.ID).
-			Select("COALESCE(SUM(real_cents_consumed + bonus_cents_consumed), 0)").
-			Row()
-		if err := row.Scan(&totalCost); err != nil {
-			totalCost = 0
-		}
-
-		database.DB.Model(&session).Updates(map[string]interface{}{
-			"ended_at":     now,
-			"duration_sec": durationSec,
-			"total_cost":   totalCost,
-			"updated_at":   now,
-		})
+		session.Update().
+			SetEndedAt(now).
+			SetDurationSec(durationSec).
+			SetTotalCost(totalCost).
+			Save(ctx)
 	}
 
 	if len(sessions) > 0 {
@@ -983,8 +1003,11 @@ type SessionReconnectData struct {
 
 // GetSessionReconnectData fetches everything the client needs to resume a session
 func (s *SessionService) GetSessionReconnectData(sessionID string) (*SessionReconnectData, error) {
-	var session models.BillingSession
-	err := database.DB.Preload("User").Where("id = ? AND ended_at IS NULL", sessionID).First(&session).Error
+	ctx := context.Background()
+	session, err := database.DB.BillingSession.Query().
+		Where(billingsession.ID(sessionID), billingsession.EndedAtIsNil()).
+		WithUser().
+		Only(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1012,13 +1035,13 @@ func (s *SessionService) GetSessionReconnectData(sessionID string) (*SessionReco
 	var globalCents int
 	var balanceCents int
 	var userMap map[string]interface{}
-	if session.User != nil {
-		globalCents = session.User.GetTotalBalance()
+	if session.Edges.User != nil {
+		globalCents = session.Edges.User.GetTotalBalance()
 		balanceCents = globalCents
 		userMap = map[string]interface{}{
-			"id":         session.User.ID,
-			"nickname":   session.User.Nickname,
-			"avatar_url": session.User.AvatarURL,
+			"id":         session.Edges.User.ID,
+			"nickname":   session.Edges.User.Nickname,
+			"avatar_url": session.Edges.User.AvatarURL,
 		}
 	}
 
@@ -1041,7 +1064,7 @@ func (s *SessionService) GetSessionReconnectData(sessionID string) (*SessionReco
 }
 
 // CalculateSessionCost calculates the current cost of an active session
-func (s *SessionService) CalculateSessionCost(session *models.BillingSession) int {
+func (s *SessionService) CalculateSessionCost(session *ent.BillingSession) int {
 	if session.EndedAt != nil {
 		// Session already ended, return stored cost
 		return session.TotalCost
@@ -1051,9 +1074,9 @@ func (s *SessionService) CalculateSessionCost(session *models.BillingSession) in
 	durationSec := int(time.Since(session.StartedAt).Seconds())
 
 	// Get the plan (already preloaded)
-	if session.Plan == nil {
+	if session.Edges.Plan == nil {
 		return 0
 	}
 
-	return s.calculateCost(session.Plan, durationSec)
+	return s.calculateCost(session.Edges.Plan, durationSec)
 }

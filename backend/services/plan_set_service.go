@@ -1,12 +1,15 @@
 package services
 
 import (
-	"appdeck/database"
-	"appdeck/models"
+	"context"
 	"errors"
+	"time"
 
-	"github.com/google/uuid"
-	"gorm.io/gorm"
+	"appdeck/database"
+	"appdeck/ent"
+	"appdeck/ent/billingplan"
+	"appdeck/ent/billingsession"
+	"appdeck/ent/planset"
 )
 
 type PlanSetService struct{}
@@ -16,206 +19,192 @@ func NewPlanSetService() *PlanSetService {
 }
 
 // GetAll returns all plan sets with pagination and search
-func (s *PlanSetService) GetAll(page, limit int, search string) ([]models.PlanSet, int64, error) {
-	var planSets []models.PlanSet
-	var total int64
-
-	query := database.DB.Model(&models.PlanSet{})
+func (s *PlanSetService) GetAll(page, limit int, search string) ([]*ent.PlanSet, int64, error) {
+	ctx := context.Background()
+	query := database.DB.PlanSet.Query().Where(planset.DeletedAtIsNil())
 	if search != "" {
-		query = query.Where("name LIKE ? OR description LIKE ?", "%"+search+"%", "%"+search+"%")
+		query = query.Where(planset.Or(
+			planset.NameContains(search),
+			planset.DescriptionContains(search),
+		))
 	}
 
-	if err := query.Count(&total).Error; err != nil {
+	total, err := query.Clone().Count(ctx)
+	if err != nil {
 		return nil, 0, err
 	}
 
 	offset := (page - 1) * limit
-	if err := query.Order("created_at DESC").
-		Preload("StandardPlan").
-		Preload("GlobalRatePlan").
-		Preload("Plans").
+	planSets, err := query.
+		Order(ent.Desc(planset.FieldCreatedAt)).
+		WithStandardPlan().
+		WithGlobalRatePlan().
+		WithPlans().
 		Offset(offset).
 		Limit(limit).
-		Find(&planSets).Error; err != nil {
+		All(ctx)
+	if err != nil {
 		return nil, 0, err
 	}
 
-	return planSets, total, nil
+	return planSets, int64(total), nil
 }
 
 // GetByID returns a single plan set by ID with preloads
-func (s *PlanSetService) GetByID(id string) (*models.PlanSet, error) {
-	var planSet models.PlanSet
-	if err := database.DB.
-		Preload("StandardPlan").
-		Preload("GlobalRatePlan").
-		Preload("Plans").
-		First(&planSet, "id = ?", id).Error; err != nil {
-		return nil, err
-	}
-	return &planSet, nil
+func (s *PlanSetService) GetByID(id string) (*ent.PlanSet, error) {
+	return database.DB.PlanSet.Query().
+		Where(planset.ID(id)).
+		WithStandardPlan().
+		WithGlobalRatePlan().
+		WithPlans().
+		Only(context.Background())
 }
 
 // Create creates a new plan set
 func (s *PlanSetService) Create(name, description string, isDefault int) (string, error) {
-	tx := database.DB.Begin()
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
+	ctx := context.Background()
+	ps, err := ent.WithTxResult(ctx, database.DB, func(tx *ent.Tx) (*ent.PlanSet, error) {
+		if isDefault == 1 {
+			if _, err := tx.PlanSet.Update().
+				Where(planset.IsDefault(1)).
+				SetIsDefault(0).
+				Save(ctx); err != nil {
+				return nil, err
+			}
 		}
-	}()
 
-	// If this is set as default, clear other defaults first
-	if isDefault == 1 {
-		if err := tx.Model(&models.PlanSet{}).Where("is_default = 1").Update("is_default", 0).Error; err != nil {
-			tx.Rollback()
-			return "", err
-		}
-	}
-
-	planSet := &models.PlanSet{
-		ID:          uuid.New().String(),
-		Name:        name,
-		Description: description,
-		IsDefault:   isDefault,
-		Status:      1,
-	}
-
-	if err := tx.Create(planSet).Error; err != nil {
-		tx.Rollback()
+		return tx.PlanSet.Create().
+			SetName(name).
+			SetDescription(description).
+			SetIsDefault(isDefault).
+			SetStatus(1).
+			Save(ctx)
+	})
+	if err != nil {
 		return "", err
 	}
-
-	if err := tx.Commit().Error; err != nil {
-		return "", err
-	}
-
-	return planSet.ID, nil
+	return ps.ID, nil
 }
 
-// Update updates plan set fields
+// Update updates plan set fields. updates keys are ent field names
+// (name, description, is_default, standard_plan_id, global_rate_plan_id, status);
+// a nil value clears the field.
 func (s *PlanSetService) Update(id string, updates map[string]interface{}) error {
-	tx := database.DB.Begin()
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
+	ctx := context.Background()
+	return ent.WithTx(ctx, database.DB, func(tx *ent.Tx) error {
+		if val, ok := updates["is_default"]; ok && val == 1 {
+			if _, err := tx.PlanSet.Update().
+				Where(planset.IsDefault(1), planset.IDNEQ(id)).
+				SetIsDefault(0).
+				Save(ctx); err != nil {
+				return err
+			}
 		}
-	}()
 
-	// If setting is_default to 1, clear other defaults first
-	if val, ok := updates["is_default"]; ok && val == 1 {
-		if err := tx.Model(&models.PlanSet{}).
-			Where("is_default = 1 AND id != ?", id).
-			Update("is_default", 0).Error; err != nil {
-			tx.Rollback()
-			return err
-		}
-	}
-
-	// Validate standard_plan_id and global_rate_plan_id if provided
-	if standardPlanID, ok := updates["standard_plan_id"]; ok && standardPlanID != nil {
-		var plan models.BillingPlan
-		planIDStr := standardPlanID.(string)
-		if err := tx.First(&plan, "id = ? AND plan_set_id = ?", planIDStr, id).Error; err != nil {
-			tx.Rollback()
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+		if standardPlanID, ok := updates["standard_plan_id"]; ok && standardPlanID != nil {
+			count, err := tx.BillingPlan.Query().
+				Where(billingplan.ID(standardPlanID.(string)), billingplan.PlanSetID(id)).
+				Count(ctx)
+			if err != nil {
+				return err
+			}
+			if count == 0 {
 				return errors.New("standard plan must belong to this plan set")
 			}
-			return err
 		}
-	}
 
-	if globalRatePlanID, ok := updates["global_rate_plan_id"]; ok && globalRatePlanID != nil {
-		var plan models.BillingPlan
-		planIDStr := globalRatePlanID.(string)
-		if err := tx.First(&plan, "id = ? AND plan_set_id = ?", planIDStr, id).Error; err != nil {
-			tx.Rollback()
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+		if globalRatePlanID, ok := updates["global_rate_plan_id"]; ok && globalRatePlanID != nil {
+			count, err := tx.BillingPlan.Query().
+				Where(billingplan.ID(globalRatePlanID.(string)), billingplan.PlanSetID(id)).
+				Count(ctx)
+			if err != nil {
+				return err
+			}
+			if count == 0 {
 				return errors.New("global rate plan must belong to this plan set")
+			}
+		}
+
+		builder := tx.PlanSet.UpdateOneID(id)
+		mut := builder.Mutation()
+		for k, v := range updates {
+			if v == nil {
+				if err := mut.ClearField(k); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := mut.SetField(k, v); err != nil {
+				return err
+			}
+		}
+		if _, err := builder.Save(ctx); err != nil {
+			if ent.IsNotFound(err) {
+				return errors.New("PLAN_SET_NOT_FOUND")
 			}
 			return err
 		}
-	}
-
-	result := tx.Model(&models.PlanSet{}).Where("id = ?", id).Updates(updates)
-	if result.Error != nil {
-		tx.Rollback()
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		tx.Rollback()
-		return errors.New("PLAN_SET_NOT_FOUND")
-	}
-
-	return tx.Commit().Error
+		return nil
+	})
 }
 
 // UpdateStatus updates plan set status
 func (s *PlanSetService) UpdateStatus(id string, status int) error {
-	// Cannot disable the default plan set
+	ctx := context.Background()
 	if status == 0 {
-		var planSet models.PlanSet
-		if err := database.DB.First(&planSet, "id = ?", id).Error; err != nil {
+		ps, err := database.DB.PlanSet.Get(ctx, id)
+		if err != nil {
 			return err
 		}
-		if planSet.IsDefault == 1 {
+		if ps.IsDefault == 1 {
 			return errors.New("cannot disable default plan set")
 		}
 	}
 
-	result := database.DB.Model(&models.PlanSet{}).Where("id = ?", id).Update("status", status)
-	if result.RowsAffected == 0 {
+	_, err := database.DB.PlanSet.UpdateOneID(id).SetStatus(status).Save(ctx)
+	if ent.IsNotFound(err) {
 		return errors.New("PLAN_SET_NOT_FOUND")
 	}
-	return result.Error
+	return err
 }
 
 // GetDefaultPlanSet returns the default plan set with plans preloaded
-func (s *PlanSetService) GetDefaultPlanSet() (*models.PlanSet, error) {
-	var planSet models.PlanSet
-	if err := database.DB.
-		Preload("StandardPlan").
-		Preload("GlobalRatePlan").
-		Preload("Plans").
-		Where("is_default = 1").
-		First(&planSet).Error; err != nil {
-		return nil, err
-	}
-	return &planSet, nil
+func (s *PlanSetService) GetDefaultPlanSet() (*ent.PlanSet, error) {
+	return database.DB.PlanSet.Query().
+		Where(planset.IsDefault(1)).
+		WithStandardPlan().
+		WithGlobalRatePlan().
+		WithPlans().
+		Only(context.Background())
 }
 
 // GetActivePlanSets returns all active plan sets for dropdowns
-func (s *PlanSetService) GetActivePlanSets() ([]models.PlanSet, error) {
-	var planSets []models.PlanSet
-	if err := database.DB.Where("status = 1").Order("name ASC").Find(&planSets).Error; err != nil {
-		return nil, err
-	}
-	return planSets, nil
+func (s *PlanSetService) GetActivePlanSets() ([]*ent.PlanSet, error) {
+	return database.DB.PlanSet.Query().
+		Where(planset.Status(1)).
+		Order(ent.Asc(planset.FieldName)).
+		All(context.Background())
 }
 
 // AddPlanToSet creates a new billing plan within this plan set
 func (s *PlanSetService) AddPlanToSet(planSetID, name string, rate int, unit, planType string, priceCents, givesMinutes int, description string, status int) (string, error) {
-	// Verify plan set exists
-	var planSet models.PlanSet
-	if err := database.DB.First(&planSet, "id = ?", planSetID).Error; err != nil {
+	ctx := context.Background()
+	if _, err := database.DB.PlanSet.Get(ctx, planSetID); err != nil {
 		return "", err
 	}
 
-	planSetIDPtr := &planSetID
-	plan := &models.BillingPlan{
-		ID:           uuid.New().String(),
-		Name:         name,
-		Rate:         rate,
-		Unit:         unit,
-		PlanSetID:    planSetIDPtr,
-		Type:         planType,
-		PriceCents:   priceCents,
-		GivesMinutes: givesMinutes,
-		Description:  description,
-		Status:       status,
-	}
-
-	if err := database.DB.Create(plan).Error; err != nil {
+	plan, err := database.DB.BillingPlan.Create().
+		SetName(name).
+		SetRate(rate).
+		SetUnit(unit).
+		SetPlanSetID(planSetID).
+		SetType(planType).
+		SetPriceCents(priceCents).
+		SetGivesMinutes(givesMinutes).
+		SetDescription(description).
+		SetStatus(status).
+		Save(ctx)
+	if err != nil {
 		return "", err
 	}
 
@@ -224,74 +213,67 @@ func (s *PlanSetService) AddPlanToSet(planSetID, name string, rate int, unit, pl
 
 // DeletePlan removes a plan from the set (with validation)
 func (s *PlanSetService) DeletePlan(planID string) error {
-	// Check if plan is referenced as standard_plan_id in any plan set
-	var countStandard int64
-	if err := database.DB.Model(&models.PlanSet{}).
-		Where("standard_plan_id = ?", planID).
-		Count(&countStandard).Error; err != nil {
+	ctx := context.Background()
+
+	countStandard, err := database.DB.PlanSet.Query().Where(planset.StandardPlanID(planID)).Count(ctx)
+	if err != nil {
 		return err
 	}
 	if countStandard > 0 {
 		return errors.New("cannot delete plan: it is set as standard plan in a plan set")
 	}
 
-	// Check if plan is referenced as global_rate_plan_id in any plan set
-	var countGlobal int64
-	if err := database.DB.Model(&models.PlanSet{}).
-		Where("global_rate_plan_id = ?", planID).
-		Count(&countGlobal).Error; err != nil {
+	countGlobal, err := database.DB.PlanSet.Query().Where(planset.GlobalRatePlanID(planID)).Count(ctx)
+	if err != nil {
 		return err
 	}
 	if countGlobal > 0 {
 		return errors.New("cannot delete plan: it is set as global rate plan in a plan set")
 	}
 
-	// Check if plan has active sessions
-	var countSessions int64
-	if err := database.DB.Model(&models.BillingSession{}).
-		Where("plan_id = ? AND ended_at IS NULL", planID).
-		Count(&countSessions).Error; err != nil {
+	countSessions, err := database.DB.BillingSession.Query().
+		Where(billingsession.PlanID(planID), billingsession.EndedAtIsNil()).
+		Count(ctx)
+	if err != nil {
 		return err
 	}
 	if countSessions > 0 {
 		return errors.New("cannot delete plan: it has active sessions")
 	}
 
-	result := database.DB.Delete(&models.BillingPlan{}, "id = ?", planID)
-	if result.RowsAffected == 0 {
+	err = database.DB.BillingPlan.DeleteOneID(planID).Exec(ctx)
+	if ent.IsNotFound(err) {
 		return errors.New("PLAN_NOT_FOUND")
 	}
-	return result.Error
+	return err
 }
 
 // ResolvePlanSetForTenant returns the plan set for a tenant, fallback to default
-func (s *PlanSetService) ResolvePlanSetForTenant(tenantID string) (*models.PlanSet, error) {
-	// Get tenant
-	var tenant models.Tenant
-	if err := database.DB.First(&tenant, "id = ?", tenantID).Error; err != nil {
+func (s *PlanSetService) ResolvePlanSetForTenant(tenantID string) (*ent.PlanSet, error) {
+	ctx := context.Background()
+	t, err := database.DB.Tenant.Get(ctx, tenantID)
+	if err != nil {
 		return nil, err
 	}
 
-	// If tenant has a plan set assigned and it's active, use it
-	if tenant.PlanSetID != nil {
-		var planSet models.PlanSet
-		if err := database.DB.
-			Preload("StandardPlan").
-			Preload("GlobalRatePlan").
-			Preload("Plans").
-			First(&planSet, "id = ? AND status = 1", *tenant.PlanSetID).Error; err == nil {
-			return &planSet, nil
+	if t.PlanSetID != nil {
+		ps, err := database.DB.PlanSet.Query().
+			Where(planset.ID(*t.PlanSetID), planset.Status(1)).
+			WithStandardPlan().
+			WithGlobalRatePlan().
+			WithPlans().
+			Only(ctx)
+		if err == nil {
+			return ps, nil
 		}
 		// If assigned plan set is not found or disabled, fall through to default
 	}
 
-	// Use default plan set
 	defaultPlanSet, err := s.GetDefaultPlanSet()
 	if err != nil {
 		return nil, err
 	}
 
-	// Check if default is active
 	if !defaultPlanSet.IsActive() {
 		return nil, errors.New("default plan set is disabled")
 	}
@@ -301,39 +283,40 @@ func (s *PlanSetService) ResolvePlanSetForTenant(tenantID string) (*models.PlanS
 
 // Delete soft-deletes a plan set
 func (s *PlanSetService) Delete(id string) error {
-	// Cannot delete the default plan set
-	var planSet models.PlanSet
-	if err := database.DB.First(&planSet, "id = ?", id).Error; err != nil {
+	ctx := context.Background()
+	ps, err := database.DB.PlanSet.Get(ctx, id)
+	if err != nil {
 		return errors.New("PLAN_SET_NOT_FOUND")
 	}
-	if planSet.IsDefault == 1 {
+	if ps.IsDefault == 1 {
 		return errors.New("cannot delete default plan set")
 	}
 
-	return database.DB.Delete(&planSet).Error
+	_, err = ps.Update().SetDeletedAt(time.Now()).Save(ctx)
+	return err
 }
 
 // GetDeleted returns all soft-deleted plan sets
-func (s *PlanSetService) GetDeleted() ([]models.PlanSet, error) {
-	var planSets []models.PlanSet
-	if err := database.DB.Unscoped().Where("deleted_at IS NOT NULL").
-		Preload("StandardPlan").
-		Preload("GlobalRatePlan").
-		Preload("Plans").
-		Order("deleted_at DESC").
-		Find(&planSets).Error; err != nil {
-		return nil, err
-	}
-	return planSets, nil
+func (s *PlanSetService) GetDeleted() ([]*ent.PlanSet, error) {
+	return database.DB.PlanSet.Query().
+		Where(planset.DeletedAtNotNil()).
+		WithStandardPlan().
+		WithGlobalRatePlan().
+		WithPlans().
+		Order(ent.Desc(planset.FieldDeletedAt)).
+		All(context.Background())
 }
 
 // Recover restores a soft-deleted plan set
 func (s *PlanSetService) Recover(id string) error {
-	result := database.DB.Unscoped().Model(&models.PlanSet{}).Where("id = ? AND deleted_at IS NOT NULL", id).Update("deleted_at", nil)
-	if result.Error != nil {
-		return result.Error
+	n, err := database.DB.PlanSet.Update().
+		Where(planset.ID(id), planset.DeletedAtNotNil()).
+		ClearDeletedAt().
+		Save(context.Background())
+	if err != nil {
+		return err
 	}
-	if result.RowsAffected == 0 {
+	if n == 0 {
 		return errors.New("PLAN_SET_NOT_FOUND")
 	}
 	return nil

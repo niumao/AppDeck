@@ -1,9 +1,12 @@
 package admin
 
 import (
-	"appdeck/database"
-	"appdeck/models"
+	"context"
 	"net/http"
+
+	"appdeck/database"
+	"appdeck/ent"
+	"appdeck/ent/sessionapplog"
 
 	"github.com/gin-gonic/gin"
 )
@@ -19,10 +22,10 @@ func NewAppLogsHandler() *AppLogsHandler {
 func (h *AppLogsHandler) GetSessionLogs(c *gin.Context) {
 	sessionID := c.Param("id")
 
-	var logs []models.SessionAppLog
-	err := database.DB.Where("session_id = ?", sessionID).
-		Order("launched_at ASC").
-		Find(&logs).Error
+	logs, err := database.DB.SessionAppLog.Query().
+		Where(sessionapplog.SessionID(sessionID)).
+		Order(ent.Asc(sessionapplog.FieldLaunchedAt)).
+		All(context.Background())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,

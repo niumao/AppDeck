@@ -1,17 +1,17 @@
 package admin
 
 import (
+	"context"
 	"net/http"
 	"strconv"
-	"time"
 
 	"appdeck/config"
 	"appdeck/database"
-	"appdeck/models"
+	"appdeck/ent"
+	"appdeck/ent/usertenantbalance"
 	"appdeck/services"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 )
 
 // UsersHandler 用户管理处理器
@@ -39,7 +39,7 @@ type TenantBalanceInfo struct {
 
 // UserWithTenantBalance represents a user with their tenant balances
 type UserWithTenantBalance struct {
-	models.User
+	*ent.User
 	TenantBalances []TenantBalanceInfo `json:"tenant_balances"`
 }
 
@@ -93,17 +93,11 @@ func (h *UsersHandler) GetAll(c *gin.Context) {
 
 // enrichUsersWithTenantBalances adds tenant balance information to users
 func (h *UsersHandler) enrichUsersWithTenantBalances(users interface{}) []UserWithTenantBalance {
-	// Convert users to []models.User
-	var userList []models.User
+	// Convert users to []*ent.User
+	var userList []*ent.User
 	switch v := users.(type) {
-	case []models.User:
+	case []*ent.User:
 		userList = v
-	case []*models.User:
-		for _, u := range v {
-			if u != nil {
-				userList = append(userList, *u)
-			}
-		}
 	default:
 		// If we can't convert, return empty slice
 		return []UserWithTenantBalance{}
@@ -120,10 +114,11 @@ func (h *UsersHandler) enrichUsersWithTenantBalances(users interface{}) []UserWi
 	}
 
 	// Query user_tenant_balances for all user IDs with Tenant preloaded
-	var tenantBalances []models.UserTenantBalance
-	if err := database.DB.Where("user_id IN ? AND balance_minutes > 0", userIDs).
-		Preload("Tenant").
-		Find(&tenantBalances).Error; err != nil {
+	tenantBalances, err := database.DB.UserTenantBalance.Query().
+		Where(usertenantbalance.UserIDIn(userIDs...), usertenantbalance.BalanceMinutesGT(0)).
+		WithTenant().
+		All(context.Background())
+	if err != nil {
 		// On error, return users without tenant balances
 		result := make([]UserWithTenantBalance, len(userList))
 		for i, user := range userList {
@@ -139,8 +134,8 @@ func (h *UsersHandler) enrichUsersWithTenantBalances(users interface{}) []UserWi
 	balancesByUserID := make(map[string][]TenantBalanceInfo)
 	for _, tb := range tenantBalances {
 		tenantName := ""
-		if tb.Tenant != nil {
-			tenantName = tb.Tenant.DisplayName
+		if tb.Edges.Tenant != nil {
+			tenantName = tb.Edges.Tenant.DisplayName
 		}
 
 		balanceInfo := TenantBalanceInfo{
@@ -424,76 +419,45 @@ func (h *UsersHandler) AdjustTenantBalance(c *gin.Context) {
 		return
 	}
 
-	// 开启事务
-	tx := database.DB.Begin()
-	if tx.Error != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
-			"message": "事务开启失败",
-			"error":   tx.Error.Error(),
-		})
-		return
-	}
-
 	tenantBalanceService := services.NewTenantBalanceService()
 
-	// 根据 minutes 正负调整余额
-	if req.Minutes > 0 {
-		// 增加余额
-		if err := tenantBalanceService.AddMinutes(tx, id, req.TenantID, req.Minutes, ""); err != nil {
-			tx.Rollback()
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"code":    500,
-				"message": "增加租户余额失败",
-				"error":   err.Error(),
-			})
-			return
-		}
-	} else {
-		// 扣减余额 (RemoveMinutes 需要正数)
-		if err := tenantBalanceService.RemoveMinutes(tx, id, req.TenantID, -req.Minutes); err != nil {
-			tx.Rollback()
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"code":    500,
-				"message": "扣减租户余额失败",
-				"error":   err.Error(),
-			})
-			return
-		}
-	}
-
-	// 创建余额日志
+	// 创建余额日志备注
 	remark := req.Remark
 	if remark == "" {
 		remark = "管理员调整租户时间余额"
 	}
 
-	balanceLog := models.BalanceLog{
-		ID:           uuid.New().String(),
-		UserID:       id,
-		Type:         "admin_adjust",
-		Scope:        "tenant",
-		TenantID:     &req.TenantID,
-		DeltaMinutes: req.Minutes,
-		Remark:       remark,
-		CreatedAt:    time.Now(),
-	}
+	// 开启事务
+	ctx := context.Background()
+	err = ent.WithTx(ctx, database.DB, func(tx *ent.Tx) error {
+		// 根据 minutes 正负调整余额
+		if req.Minutes > 0 {
+			// 增加余额
+			if err := tenantBalanceService.AddMinutes(tx, ctx, id, req.TenantID, req.Minutes, ""); err != nil {
+				return err
+			}
+		} else {
+			// 扣减余额 (RemoveMinutes 需要正数)
+			if err := tenantBalanceService.RemoveMinutes(tx, ctx, id, req.TenantID, -req.Minutes); err != nil {
+				return err
+			}
+		}
 
-	if err := tx.Create(&balanceLog).Error; err != nil {
-		tx.Rollback()
+		// 创建余额日志
+		_, err := tx.BalanceLog.Create().
+			SetUserID(id).
+			SetType("admin_adjust").
+			SetScope("tenant").
+			SetTenantID(req.TenantID).
+			SetDeltaMinutes(req.Minutes).
+			SetRemark(remark).
+			Save(ctx)
+		return err
+	})
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
-			"message": "创建余额日志失败",
-			"error":   err.Error(),
-		})
-		return
-	}
-
-	// 提交事务
-	if err := tx.Commit().Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
-			"message": "事务提交失败",
+			"message": "调整租户余额失败",
 			"error":   err.Error(),
 		})
 		return

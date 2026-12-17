@@ -102,7 +102,7 @@ func (h *UserClientHandler) QuitClient(c *gin.Context) {
 			session, err := sessionService.GetSessionByID(device.ActiveSessionID)
 			if err == nil && session != nil {
 				sessionID = session.ID
-				balanceCents = session.User.BalanceCents
+				balanceCents = session.Edges.User.BalanceCents
 			}
 		}
 
@@ -118,18 +118,18 @@ func (h *UserClientHandler) QuitClient(c *gin.Context) {
 			if err == nil && session != nil {
 				durationSec = session.DurationSec
 				totalCost = session.TotalCost
-				balanceCents = session.User.BalanceCents
+				balanceCents = session.Edges.User.BalanceCents
 			}
 		}
 
 		// Send session_end WS message with updated balance
 		if sessionID != "" {
 			deviceStateService.SendMessage(client.HostID, client.MachineCode, "session_end", gin.H{
-				"session_id":        sessionID,
-				"reason":            "h5_quit",
-				"duration_seconds":  durationSec,
-				"total_cost_cents":  totalCost,
-				"balance_cents":     balanceCents,
+				"session_id":       sessionID,
+				"reason":           "h5_quit",
+				"duration_seconds": durationSec,
+				"total_cost_cents": totalCost,
+				"balance_cents":    balanceCents,
 			})
 		}
 

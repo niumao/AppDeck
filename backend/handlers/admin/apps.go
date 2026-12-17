@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"strings"
 
-	"appdeck/models"
 	"appdeck/services"
 
 	"github.com/gin-gonic/gin"
@@ -156,7 +155,7 @@ func (h *AppsHandler) Create(c *gin.Context) {
 		return
 	}
 
-	app := &models.App{
+	input := services.AppCreateInput{
 		Name:          req.Name,
 		Description:   req.Description,
 		IconURL:       req.IconURL,
@@ -169,25 +168,25 @@ func (h *AppsHandler) Create(c *gin.Context) {
 	}
 
 	if req.Order != nil {
-		app.OrderNum = *req.Order
+		input.OrderNum = *req.Order
 	} else {
 		// Default order by launch type
 		switch launchType {
 		case "eden":
-			app.OrderNum = 288
+			input.OrderNum = 288
 		case "retroarch":
-			app.OrderNum = 388
+			input.OrderNum = 388
 		}
 	}
 
 	// Auto-detect RetroArch core from ROM path
-	if launchType == "retroarch" && app.RetroarchCore == "" && app.RetroarchRom != "" {
-		if detected := detectCoreFromRom(app.RetroarchRom); detected != "" {
-			app.RetroarchCore = detected
+	if launchType == "retroarch" && input.RetroarchCore == "" && input.RetroarchRom != "" {
+		if detected := detectCoreFromRom(input.RetroarchRom); detected != "" {
+			input.RetroarchCore = detected
 		}
 	}
 
-	created, err := h.appService.Create(app, req.CategoryIDs)
+	created, err := h.appService.Create(input, req.CategoryIDs)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
@@ -466,5 +465,3 @@ func (h *AppsHandler) BatchDelist(c *gin.Context) {
 		"data":    gin.H{"success": true},
 	})
 }
-
-

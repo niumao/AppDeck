@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"appdeck/models"
+	"appdeck/ent"
 )
 
 func TestComputeChecksum_SameContentSameChecksum(t *testing.T) {
@@ -59,7 +59,7 @@ func TestLocalSaveStore_Get_NonexistentKey_ReturnsError(t *testing.T) {
 }
 
 func TestBuildSaveStore_LocalType_ReturnsLocalSaveStore(t *testing.T) {
-	cfg := &models.SaveStorageConfig{StorageType: "local", LocalPath: t.TempDir()}
+	cfg := &ent.SaveStorageConfig{StorageType: "local", LocalPath: t.TempDir()}
 
 	store := buildSaveStore(cfg)
 
@@ -69,7 +69,7 @@ func TestBuildSaveStore_LocalType_ReturnsLocalSaveStore(t *testing.T) {
 }
 
 func TestBuildSaveStore_S3TypeNotImplemented_FallsBackToLocal(t *testing.T) {
-	cfg := &models.SaveStorageConfig{StorageType: "s3", LocalPath: t.TempDir()}
+	cfg := &ent.SaveStorageConfig{StorageType: "s3", LocalPath: t.TempDir()}
 
 	store := buildSaveStore(cfg)
 

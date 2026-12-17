@@ -1,8 +1,11 @@
 package services
 
 import (
+	"context"
+
 	"appdeck/database"
-	"appdeck/models"
+	"appdeck/ent"
+	"appdeck/ent/billingsession"
 )
 
 // secondsPerUnit returns how many seconds are in one billing unit ("minute",
@@ -23,7 +26,7 @@ func secondsPerUnit(unit string, fallback float64) float64 {
 
 // calculateCost computes the ceiling-rounded cost for a finished session,
 // used for final settlement (a partial unit is billed as a full unit).
-func (s *SessionService) calculateCost(plan *models.BillingPlan, durationSec int) int {
+func (s *SessionService) calculateCost(plan *ent.BillingPlan, durationSec int) int {
 	if durationSec <= 0 {
 		return 0
 	}
@@ -47,11 +50,14 @@ func (s *SessionService) getRatePerSecond(rate int, unit string) float64 {
 // excluding the given session ID. Used to split remaining balance evenly
 // across a user's concurrent sessions.
 func (s *SessionService) countOtherActiveSessions(userID, excludeSessionID string) int {
-	var count int64
-	database.DB.Model(&models.BillingSession{}).
-		Where("user_id = ? AND id != ? AND ended_at IS NULL", userID, excludeSessionID).
-		Count(&count)
-	return int(count)
+	count, _ := database.DB.BillingSession.Query().
+		Where(
+			billingsession.UserID(userID),
+			billingsession.IDNEQ(excludeSessionID),
+			billingsession.EndedAtIsNil(),
+		).
+		Count(context.Background())
+	return count
 }
 
 // combinedRemainingSeconds converts a user's tenant-minute balance and

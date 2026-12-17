@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"log"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -35,7 +35,7 @@ type WeChatOAAccessTokenResponse struct {
 
 // WeChatOAUserInfo OA user info response (from cgi-bin/user/info)
 type WeChatOAUserInfo struct {
-	Subscribe     int    `json:"subscribe"`      // 0=not followed, 1=followed
+	Subscribe     int    `json:"subscribe"` // 0=not followed, 1=followed
 	OpenID        string `json:"openid"`
 	Nickname      string `json:"nickname"`
 	Sex           int    `json:"sex"`
@@ -54,8 +54,8 @@ type WeChatOAUserInfo struct {
 
 // WeChatCustomerMessageRequest customer service message request
 type WeChatCustomerMessageRequest struct {
-	ToUser  string                `json:"touser"`
-	MsgType string                `json:"msgtype"`
+	ToUser  string                    `json:"touser"`
+	MsgType string                    `json:"msgtype"`
 	Text    *WeChatTextMessageContent `json:"text,omitempty"`
 }
 
@@ -72,9 +72,9 @@ type WeChatCustomerMessageResponse struct {
 
 // WeChatQRCodeCreateRequest parametric QR code creation request
 type WeChatQRCodeCreateRequest struct {
-	ExpireSeconds int                      `json:"expire_seconds"`
-	ActionName    string                   `json:"action_name"`
-	ActionInfo    WeChatQRCodeActionInfo   `json:"action_info"`
+	ExpireSeconds int                    `json:"expire_seconds"`
+	ActionName    string                 `json:"action_name"`
+	ActionInfo    WeChatQRCodeActionInfo `json:"action_info"`
 }
 
 // WeChatQRCodeActionInfo QR code action info
@@ -89,11 +89,11 @@ type WeChatQRCodeScene struct {
 
 // WeChatQRCodeCreateResponse QR code creation response
 type WeChatQRCodeCreateResponse struct {
-	Ticket    string `json:"ticket"`
-	ExpireSeconds int `json:"expire_seconds"`
-	URL       string `json:"url"`
-	ErrCode   int    `json:"errcode"`
-	ErrMsg    string `json:"errmsg"`
+	Ticket        string `json:"ticket"`
+	ExpireSeconds int    `json:"expire_seconds"`
+	URL           string `json:"url"`
+	ErrCode       int    `json:"errcode"`
+	ErrMsg        string `json:"errmsg"`
 }
 
 var wechatOAServiceInstance *WeChatOAService
@@ -354,4 +354,3 @@ func (s *WeChatOAService) createParametricQRWithRetry(sceneStr string, canRetry 
 	qrURL := fmt.Sprintf("https://mp.weixin.qq.com/cgi-bin/showqrcode?ticket=%s", url.QueryEscape(result.Ticket))
 	return qrURL, nil
 }
-

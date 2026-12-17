@@ -1,15 +1,15 @@
 package services
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"sync"
 	"time"
 
 	"appdeck/database"
-	"appdeck/models"
-
-	"github.com/google/uuid"
+	"appdeck/ent"
+	"appdeck/ent/shelllog"
 )
 
 type ShellResult struct {
@@ -39,17 +39,18 @@ func GetShellService() *ShellService {
 	return shellService
 }
 
-func (s *ShellService) ExecuteRemoteCommand(hostID, machineCode, command, adminUser string) (*models.ShellLog, error) {
+func (s *ShellService) ExecuteRemoteCommand(hostID, machineCode, command, adminUser string) (*ent.ShellLog, error) {
+	ctx := context.Background()
+
 	// 1. Create ShellLog record (status=pending)
-	shellLog := &models.ShellLog{
-		ID:          uuid.New().String(),
-		MachineCode: machineCode,
-		Command:     command,
-		Status:      "pending",
-		ExitCode:    -1,
-		ExecutedBy:  adminUser,
-	}
-	if err := database.DB.Create(shellLog).Error; err != nil {
+	shellLog, err := database.DB.ShellLog.Create().
+		SetMachineCode(machineCode).
+		SetCommand(command).
+		SetStatus("pending").
+		SetExitCode(-1).
+		SetExecutedBy(adminUser).
+		Save(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("failed to create shell log: %w", err)
 	}
 
@@ -71,15 +72,19 @@ func (s *ShellService) ExecuteRemoteCommand(hostID, machineCode, command, adminU
 
 	// 3. Send shell_exec WS message
 	deviceStateService := GetDeviceStateService()
-	err := deviceStateService.SendMessage(hostID, machineCode, "shell_exec", map[string]interface{}{
+	sendErr := deviceStateService.SendMessage(hostID, machineCode, "shell_exec", map[string]interface{}{
 		"command_id": shellLog.ID,
 		"command":    command,
 	})
-	if err != nil {
-		shellLog.Status = "error"
-		shellLog.Stderr = "Failed to send command to device: " + err.Error()
-		database.DB.Save(shellLog)
-		return shellLog, fmt.Errorf("failed to send command to device: %w", err)
+	if sendErr != nil {
+		updated, _ := shellLog.Update().
+			SetStatus("error").
+			SetStderr("Failed to send command to device: " + sendErr.Error()).
+			Save(ctx)
+		if updated == nil {
+			updated = shellLog
+		}
+		return updated, fmt.Errorf("failed to send command to device: %w", sendErr)
 	}
 
 	startTime := time.Now()
@@ -89,22 +94,30 @@ func (s *ShellService) ExecuteRemoteCommand(hostID, machineCode, command, adminU
 	case result := <-ch:
 		// 5. On result: update ShellLog in DB
 		durationMs := int(time.Since(startTime).Milliseconds())
-		shellLog.Stdout = result.Stdout
-		shellLog.Stderr = result.Stderr
-		shellLog.ExitCode = result.ExitCode
-		shellLog.Status = "completed"
-		shellLog.DurationMs = durationMs
-		database.DB.Save(shellLog)
-		return shellLog, nil
+		updated, err := shellLog.Update().
+			SetStdout(result.Stdout).
+			SetStderr(result.Stderr).
+			SetExitCode(result.ExitCode).
+			SetStatus("completed").
+			SetDurationMs(durationMs).
+			Save(ctx)
+		if err != nil {
+			return shellLog, nil
+		}
+		return updated, nil
 
 	case <-time.After(30 * time.Second):
 		// 6. On timeout: update ShellLog status=timeout
 		durationMs := int(time.Since(startTime).Milliseconds())
-		shellLog.Status = "timeout"
-		shellLog.Stderr = "Command timed out after 30 seconds"
-		shellLog.DurationMs = durationMs
-		database.DB.Save(shellLog)
-		return shellLog, fmt.Errorf("command timed out after 30 seconds")
+		updated, err := shellLog.Update().
+			SetStatus("timeout").
+			SetStderr("Command timed out after 30 seconds").
+			SetDurationMs(durationMs).
+			Save(ctx)
+		if err != nil {
+			updated = shellLog
+		}
+		return updated, fmt.Errorf("command timed out after 30 seconds")
 	}
 }
 
@@ -130,36 +143,42 @@ func (s *ShellService) DeliverResult(commandID, stdout, stderr string, exitCode 
 	}
 }
 
-func (s *ShellService) GetHistory(machineCode string, limit, offset int) ([]models.ShellLog, int64, error) {
-	var logs []models.ShellLog
-	var total int64
+func (s *ShellService) GetHistory(machineCode string, limit, offset int) ([]*ent.ShellLog, int64, error) {
+	ctx := context.Background()
+	query := database.DB.ShellLog.Query().Where(shelllog.MachineCode(machineCode))
 
-	db := database.DB.Model(&models.ShellLog{}).Where("machine_code = ?", machineCode)
-	db.Count(&total)
+	total, err := query.Clone().Count(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 
-	err := db.Order("created_at DESC").Limit(limit).Offset(offset).Find(&logs).Error
-	return logs, total, err
+	logs, err := query.Order(ent.Desc(shelllog.FieldCreatedAt)).Limit(limit).Offset(offset).All(ctx)
+	return logs, int64(total), err
 }
 
 // pruneHistory deletes the oldest shell logs for a device, keeping only the most recent `keep` entries.
 func (s *ShellService) pruneHistory(machineCode string, keep int) {
-	var count int64
-	database.DB.Model(&models.ShellLog{}).Where("machine_code = ?", machineCode).Count(&count)
-	if count <= int64(keep) {
+	ctx := context.Background()
+	count, err := database.DB.ShellLog.Query().Where(shelllog.MachineCode(machineCode)).Count(ctx)
+	if err != nil || count <= keep {
 		return
 	}
 
 	// Find the created_at cutoff: the Nth newest entry
-	var cutoff models.ShellLog
-	err := database.DB.Where("machine_code = ?", machineCode).
-		Order("created_at DESC").Offset(keep).Limit(1).First(&cutoff).Error
+	cutoff, err := database.DB.ShellLog.Query().
+		Where(shelllog.MachineCode(machineCode)).
+		Order(ent.Desc(shelllog.FieldCreatedAt)).
+		Offset(keep).
+		Limit(1).
+		Only(ctx)
 	if err != nil {
 		return
 	}
 
-	result := database.DB.Where("machine_code = ? AND created_at <= ?", machineCode, cutoff.CreatedAt).
-		Delete(&models.ShellLog{})
-	if result.RowsAffected > 0 {
-		log.Printf("[shell] Pruned %d old shell logs for device %s (limit=%d)", result.RowsAffected, machineCode, keep)
+	n, err := database.DB.ShellLog.Delete().
+		Where(shelllog.MachineCode(machineCode), shelllog.CreatedAtLTE(cutoff.CreatedAt)).
+		Exec(ctx)
+	if err == nil && n > 0 {
+		log.Printf("[shell] Pruned %d old shell logs for device %s (limit=%d)", n, machineCode, keep)
 	}
 }

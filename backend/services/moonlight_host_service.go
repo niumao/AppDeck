@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -9,11 +10,9 @@ import (
 	"time"
 
 	"appdeck/database"
-	"appdeck/models"
-
-	"github.com/google/uuid"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
+	"appdeck/ent"
+	"appdeck/ent/moonlighthost"
+	"appdeck/ent/systemconfig"
 )
 
 type MoonlightHostService struct{}
@@ -34,32 +33,26 @@ func GetMoonlightHostService() *MoonlightHostService {
 }
 
 // ListAll returns all moonlight hosts
-func (s *MoonlightHostService) ListAll() ([]models.MoonlightHost, error) {
-	var hosts []models.MoonlightHost
-	err := database.DB.Order("created_at ASC").Find(&hosts).Error
-	if err != nil {
-		return nil, err
-	}
-	return hosts, nil
+func (s *MoonlightHostService) ListAll() ([]*ent.MoonlightHost, error) {
+	return database.DB.MoonlightHost.Query().
+		Order(ent.Asc(moonlighthost.FieldCreatedAt)).
+		All(context.Background())
 }
 
 // Create creates a new moonlight host
-func (s *MoonlightHostService) Create(host string, port int, sunshineUser, sunshinePass string) (*models.MoonlightHost, error) {
-	// Validate host format
+func (s *MoonlightHostService) Create(host string, port int, sunshineUser, sunshinePass string) (*ent.MoonlightHost, error) {
+	ctx := context.Background()
 	if err := s.validateHost(host); err != nil {
 		return nil, err
 	}
 
-	// Validate port range
 	if port < 0 || port > 65535 {
 		return nil, errors.New("INVALID_PORT: port must be between 0 and 65535")
 	}
 
-	// Check for duplicate host:port combination
-	var count int64
-	err := database.DB.Model(&models.MoonlightHost{}).
-		Where("host = ? AND port = ?", host, port).
-		Count(&count).Error
+	count, err := database.DB.MoonlightHost.Query().
+		Where(moonlighthost.Host(host), moonlighthost.Port(port)).
+		Count(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -67,59 +60,47 @@ func (s *MoonlightHostService) Create(host string, port int, sunshineUser, sunsh
 		return nil, errors.New("DUPLICATE_HOST_PORT")
 	}
 
-	// Create new host
-	newHost := &models.MoonlightHost{
-		ID:           uuid.New().String(),
-		Host:         host,
-		Port:         port,
-		Enabled:      true,
-		Paired:       false,
-		SunshineUser: sunshineUser,
-		SunshinePass: sunshinePass,
-	}
-
-	if err := database.DB.Create(newHost).Error; err != nil {
-		return nil, err
-	}
-
-	return newHost, nil
+	return database.DB.MoonlightHost.Create().
+		SetHost(host).
+		SetPort(port).
+		SetEnabled(true).
+		SetPaired(false).
+		SetSunshineUser(sunshineUser).
+		SetSunshinePass(sunshinePass).
+		Save(ctx)
 }
 
 // Update updates an existing moonlight host
 func (s *MoonlightHostService) Update(id string, host *string, port *int, enabled *bool, sunshineUser *string, sunshinePass *string) error {
-	// Find the host
-	var existingHost models.MoonlightHost
-	err := database.DB.Where("id = ?", id).First(&existingHost).Error
+	ctx := context.Background()
+	existingHost, err := database.DB.MoonlightHost.Get(ctx, id)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if ent.IsNotFound(err) {
 			return errors.New("HOST_NOT_FOUND")
 		}
 		return err
 	}
 
-	// Check if host is occupied
 	if existingHost.OccupiedByDeviceID != nil && (host != nil || port != nil) {
 		return errors.New("HOST_OCCUPIED")
 	}
 
-	// Validate and apply updates
-	updates := make(map[string]interface{})
+	builder := existingHost.Update()
+	changed := false
 
 	if host != nil {
 		if err := s.validateHost(*host); err != nil {
 			return err
 		}
 
-		// Check for duplicate host:port if changing host
 		checkPort := existingHost.Port
 		if port != nil {
 			checkPort = *port
 		}
 
-		var count int64
-		err := database.DB.Model(&models.MoonlightHost{}).
-			Where("host = ? AND port = ? AND id != ?", *host, checkPort, id).
-			Count(&count).Error
+		count, err := database.DB.MoonlightHost.Query().
+			Where(moonlighthost.Host(*host), moonlighthost.Port(checkPort), moonlighthost.IDNEQ(id)).
+			Count(ctx)
 		if err != nil {
 			return err
 		}
@@ -127,7 +108,8 @@ func (s *MoonlightHostService) Update(id string, host *string, port *int, enable
 			return errors.New("DUPLICATE_HOST_PORT")
 		}
 
-		updates["host"] = *host
+		builder = builder.SetHost(*host)
+		changed = true
 	}
 
 	if port != nil {
@@ -135,16 +117,14 @@ func (s *MoonlightHostService) Update(id string, host *string, port *int, enable
 			return errors.New("INVALID_PORT: port must be between 0 and 65535")
 		}
 
-		// Check for duplicate host:port if changing port
 		checkHost := existingHost.Host
 		if host != nil {
 			checkHost = *host
 		}
 
-		var count int64
-		err := database.DB.Model(&models.MoonlightHost{}).
-			Where("host = ? AND port = ? AND id != ?", checkHost, *port, id).
-			Count(&count).Error
+		count, err := database.DB.MoonlightHost.Query().
+			Where(moonlighthost.Host(checkHost), moonlighthost.Port(*port), moonlighthost.IDNEQ(id)).
+			Count(ctx)
 		if err != nil {
 			return err
 		}
@@ -152,24 +132,25 @@ func (s *MoonlightHostService) Update(id string, host *string, port *int, enable
 			return errors.New("DUPLICATE_HOST_PORT")
 		}
 
-		updates["port"] = *port
+		builder = builder.SetPort(*port)
+		changed = true
 	}
 
 	if enabled != nil {
-		updates["enabled"] = *enabled
+		builder = builder.SetEnabled(*enabled)
+		changed = true
 	}
-
 	if sunshineUser != nil {
-		updates["sunshine_user"] = *sunshineUser
+		builder = builder.SetSunshineUser(*sunshineUser)
+		changed = true
 	}
-
 	if sunshinePass != nil {
-		updates["sunshine_pass"] = *sunshinePass
+		builder = builder.SetSunshinePass(*sunshinePass)
+		changed = true
 	}
 
-	// Apply updates
-	if len(updates) > 0 {
-		if err := database.DB.Model(&existingHost).Updates(updates).Error; err != nil {
+	if changed {
+		if _, err := builder.Save(ctx); err != nil {
 			return err
 		}
 	}
@@ -179,252 +160,198 @@ func (s *MoonlightHostService) Update(id string, host *string, port *int, enable
 
 // Delete deletes a moonlight host
 func (s *MoonlightHostService) Delete(id string) error {
-	// Find the host
-	var host models.MoonlightHost
-	err := database.DB.Where("id = ?", id).First(&host).Error
+	ctx := context.Background()
+	host, err := database.DB.MoonlightHost.Get(ctx, id)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if ent.IsNotFound(err) {
 			return errors.New("HOST_NOT_FOUND")
 		}
 		return err
 	}
 
-	// Check if host is occupied
 	if host.OccupiedByDeviceID != nil {
 		return errors.New("HOST_OCCUPIED")
 	}
 
-	// Delete the host
-	if err := database.DB.Delete(&host).Error; err != nil {
-		return err
-	}
-
-	return nil
+	return database.DB.MoonlightHost.DeleteOneID(id).Exec(ctx)
 }
 
 // GetByID retrieves a moonlight host by ID
-func (s *MoonlightHostService) GetByID(id string) (*models.MoonlightHost, error) {
-	var host models.MoonlightHost
-	err := database.DB.Where("id = ?", id).First(&host).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
+func (s *MoonlightHostService) GetByID(id string) (*ent.MoonlightHost, error) {
+	host, err := database.DB.MoonlightHost.Get(context.Background(), id)
+	if ent.IsNotFound(err) {
+		return nil, nil
 	}
-	return &host, nil
+	return host, err
 }
 
 // AcquireHost atomically acquires an available host for a device
-func (s *MoonlightHostService) AcquireHost(deviceID string) (*models.MoonlightHost, error) {
-	// Start transaction
-	tx := database.DB.Begin()
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
+func (s *MoonlightHostService) AcquireHost(deviceID string) (*ent.MoonlightHost, error) {
+	ctx := context.Background()
+	return ent.WithTxResult(ctx, database.DB, func(tx *ent.Tx) (*ent.MoonlightHost, error) {
+		// Check if device already has a host
+		existingHost, err := tx.MoonlightHost.Query().
+			Where(moonlighthost.OccupiedByDeviceID(deviceID)).
+			Only(ctx)
+		if err == nil {
+			return existingHost, nil
 		}
-	}()
-
-	// Check if device already has a host
-	var existingHost models.MoonlightHost
-	err := tx.Where("occupied_by_device_id = ?", deviceID).First(&existingHost).Error
-	if err == nil {
-		// Device already has a host, return it
-		tx.Commit()
-		return &existingHost, nil
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		tx.Rollback()
-		return nil, err
-	}
-
-	// Find an available host with row-level locking
-	var host models.MoonlightHost
-	err = tx.Where("enabled = ? AND occupied_by_device_id IS NULL", true).
-		Order("created_at ASC").
-		Clauses(clause.Locking{Strength: "UPDATE"}).
-		First(&host).Error
-
-	if err != nil {
-		tx.Rollback()
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errors.New("NO_AVAILABLE_HOSTS")
+		if !ent.IsNotFound(err) {
+			return nil, err
 		}
-		return nil, err
-	}
 
-	// Mark host as occupied
-	now := time.Now()
-	host.OccupiedByDeviceID = &deviceID
-	host.OccupiedAt = &now
+		// Find an available host with row-level locking
+		host, err := tx.MoonlightHost.Query().
+			Where(moonlighthost.Enabled(true), moonlighthost.OccupiedByDeviceIDIsNil()).
+			Order(ent.Asc(moonlighthost.FieldCreatedAt)).
+			ForUpdate().
+			First(ctx)
+		if err != nil {
+			if ent.IsNotFound(err) {
+				return nil, errors.New("NO_AVAILABLE_HOSTS")
+			}
+			return nil, err
+		}
 
-	if err := tx.Save(&host).Error; err != nil {
-		tx.Rollback()
-		return nil, err
-	}
-
-	// Commit transaction
-	if err := tx.Commit().Error; err != nil {
-		return nil, err
-	}
-
-	return &host, nil
+		// Mark host as occupied
+		now := time.Now()
+		return host.Update().
+			SetOccupiedByDeviceID(deviceID).
+			SetOccupiedAt(now).
+			Save(ctx)
+	})
 }
 
 // ReleaseHost releases a host occupied by a device
 func (s *MoonlightHostService) ReleaseHost(deviceID string) error {
 	// Idempotent: update WHERE occupied_by_device_id = deviceID
-	result := database.DB.Model(&models.MoonlightHost{}).
-		Where("occupied_by_device_id = ?", deviceID).
-		Updates(map[string]interface{}{
-			"occupied_by_device_id": nil,
-			"occupied_at":           nil,
-		})
-
-	if result.Error != nil {
-		return result.Error
-	}
+	_, err := database.DB.MoonlightHost.Update().
+		Where(moonlighthost.OccupiedByDeviceID(deviceID)).
+		ClearOccupiedByDeviceID().
+		ClearOccupiedAt().
+		Save(context.Background())
 
 	// Success even if no rows were affected (idempotent)
-	return nil
+	return err
 }
 
 // GetAssignedHost retrieves the host assigned to a device
-func (s *MoonlightHostService) GetAssignedHost(deviceID string) (*models.MoonlightHost, error) {
-	var host models.MoonlightHost
-	err := database.DB.Where("occupied_by_device_id = ?", deviceID).First(&host).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
+func (s *MoonlightHostService) GetAssignedHost(deviceID string) (*ent.MoonlightHost, error) {
+	host, err := database.DB.MoonlightHost.Query().
+		Where(moonlighthost.OccupiedByDeviceID(deviceID)).
+		Only(context.Background())
+	if ent.IsNotFound(err) {
+		return nil, nil
 	}
-	return &host, nil
+	return host, err
 }
 
 // ForceRelease admin force releases a host by host ID
 func (s *MoonlightHostService) ForceRelease(id string) error {
-	result := database.DB.Model(&models.MoonlightHost{}).
-		Where("id = ?", id).
-		Updates(map[string]interface{}{
-			"occupied_by_device_id": nil,
-			"occupied_at":           nil,
-		})
-
-	if result.Error != nil {
-		return result.Error
+	n, err := database.DB.MoonlightHost.Update().
+		Where(moonlighthost.ID(id)).
+		ClearOccupiedByDeviceID().
+		ClearOccupiedAt().
+		Save(context.Background())
+	if err != nil {
+		return err
 	}
-
-	if result.RowsAffected == 0 {
+	if n == 0 {
 		return errors.New("HOST_NOT_FOUND")
 	}
-
 	return nil
 }
 
 // MarkPaired marks a host as paired or unpaired
 func (s *MoonlightHostService) MarkPaired(id string, paired bool) error {
-	result := database.DB.Model(&models.MoonlightHost{}).
-		Where("id = ?", id).
-		Update("paired", paired)
-	if result.Error != nil {
-		return result.Error
+	n, err := database.DB.MoonlightHost.Update().
+		Where(moonlighthost.ID(id)).
+		SetPaired(paired).
+		Save(context.Background())
+	if err != nil {
+		return err
 	}
-	if result.RowsAffected == 0 {
+	if n == 0 {
 		return errors.New("HOST_NOT_FOUND")
 	}
 	return nil
 }
 
 // GetByIDWithCredentials retrieves a moonlight host by ID including credentials
-func (s *MoonlightHostService) GetByIDWithCredentials(id string) (*models.MoonlightHost, error) {
-	var host models.MoonlightHost
-	err := database.DB.Where("id = ?", id).First(&host).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
+func (s *MoonlightHostService) GetByIDWithCredentials(id string) (*ent.MoonlightHost, error) {
+	host, err := database.DB.MoonlightHost.Get(context.Background(), id)
+	if ent.IsNotFound(err) {
+		return nil, nil
 	}
-	return &host, nil
+	return host, err
 }
 
 // ReleaseStaleHosts releases hosts that have been occupied for too long
 func (s *MoonlightHostService) ReleaseStaleHosts(timeout time.Duration) error {
 	cutoff := time.Now().Add(-timeout)
 
-	result := database.DB.Model(&models.MoonlightHost{}).
-		Where("occupied_at IS NOT NULL AND occupied_at < ?", cutoff).
-		Updates(map[string]interface{}{
-			"occupied_by_device_id": nil,
-			"occupied_at":           nil,
-		})
-
-	if result.Error != nil {
-		return result.Error
+	n, err := database.DB.MoonlightHost.Update().
+		Where(moonlighthost.OccupiedAtNotNil(), moonlighthost.OccupiedAtLT(cutoff)).
+		ClearOccupiedByDeviceID().
+		ClearOccupiedAt().
+		Save(context.Background())
+	if err != nil {
+		return err
 	}
 
-	if result.RowsAffected > 0 {
-		fmt.Printf("Released %d stale moonlight hosts\n", result.RowsAffected)
+	if n > 0 {
+		fmt.Printf("Released %d stale moonlight hosts\n", n)
 	}
 
 	return nil
 }
 
 // MigrateFromSystemConfig migrates old system_config moonlight_host/port to moonlight_hosts table
-func (s *MoonlightHostService) MigrateFromSystemConfig(db *gorm.DB) error {
-	// Check if moonlight_hosts already has data
-	var count int64
-	if err := db.Model(&models.MoonlightHost{}).Count(&count).Error; err != nil {
+func (s *MoonlightHostService) MigrateFromSystemConfig() error {
+	ctx := context.Background()
+	count, err := database.DB.MoonlightHost.Query().Count(ctx)
+	if err != nil {
 		return err
 	}
-
 	if count > 0 {
 		// Already migrated, skip
 		return nil
 	}
 
-	// Try to read old config
-	var hostConfig models.SystemConfig
-	err := db.Where("`key` = ?", "moonlight_host").First(&hostConfig).Error
+	hostConfig, err := database.DB.SystemConfig.Query().Where(systemconfig.Key("moonlight_host")).Only(ctx)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if ent.IsNotFound(err) {
 			// No old config, nothing to migrate
 			return nil
 		}
 		return err
 	}
 
-	var portConfig models.SystemConfig
-	err = db.Where("`key` = ?", "moonlight_port").First(&portConfig).Error
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	portConfig, err := database.DB.SystemConfig.Query().Where(systemconfig.Key("moonlight_port")).Only(ctx)
+	if err != nil && !ent.IsNotFound(err) {
 		return err
 	}
 
 	// Parse port value
 	port := 0
-	if portConfig.Value != "" {
+	if portConfig != nil && portConfig.Value != "" {
 		parsedPort, err := strconv.Atoi(portConfig.Value)
 		if err == nil && parsedPort > 0 && parsedPort <= 65535 {
 			port = parsedPort
 		}
 	}
 
-	// Create a new moonlight_hosts entry
-	newHost := &models.MoonlightHost{
-		ID:      uuid.New().String(),
-		Host:    hostConfig.Value,
-		Port:    port,
-		Enabled: true,
-	}
-
-	if err := db.Create(newHost).Error; err != nil {
+	if _, err := database.DB.MoonlightHost.Create().
+		SetHost(hostConfig.Value).
+		SetPort(port).
+		SetEnabled(true).
+		Save(ctx); err != nil {
 		return err
 	}
 
 	// Delete old system_config entries
-	db.Where("`key` = ?", "moonlight_host").Delete(&models.SystemConfig{})
-	db.Where("`key` = ?", "moonlight_port").Delete(&models.SystemConfig{})
+	database.DB.SystemConfig.Delete().Where(systemconfig.Key("moonlight_host")).Exec(ctx)
+	database.DB.SystemConfig.Delete().Where(systemconfig.Key("moonlight_port")).Exec(ctx)
 
 	fmt.Println("Migrated moonlight_host/port from system_config to moonlight_hosts table")
 	return nil

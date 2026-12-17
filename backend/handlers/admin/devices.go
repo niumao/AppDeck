@@ -79,8 +79,8 @@ func (h *DevicesHandler) GetAll(c *gin.Context) {
 			if err == nil && userClient != nil {
 				userClientID = &userClient.ID
 				userID = &userClient.UserID
-				if userClient.User != nil {
-					userNickname = &userClient.User.Nickname
+				if userClient.Edges.User != nil {
+					userNickname = &userClient.Edges.User.Nickname
 				}
 			}
 		}
@@ -104,9 +104,9 @@ func (h *DevicesHandler) GetAll(c *gin.Context) {
 				currentCost = &cost
 
 				// Plan info
-				if session.Plan != nil {
-					planRateCents = &session.Plan.Rate
-					planUnit = &session.Plan.Unit
+				if session.Edges.Plan != nil {
+					planRateCents = &session.Edges.Plan.Rate
+					planUnit = &session.Edges.Plan.Unit
 				}
 			}
 		}
@@ -122,16 +122,16 @@ func (h *DevicesHandler) GetAll(c *gin.Context) {
 
 		// 构建设备项
 		item := map[string]interface{}{
-			"id":              device.HostID + ":" + device.MachineCode, // 组合ID
-			"name":            displayName,
-			"machine_code":    device.MachineCode,
-			"host_id":         device.HostID,
-			"ip":              device.IP,
-			"state":           string(device.State),
-			"battery_level":   device.BatteryLevel,
-			"charging_state":  device.ChargingState,
+			"id":               device.HostID + ":" + device.MachineCode, // 组合ID
+			"name":             displayName,
+			"machine_code":     device.MachineCode,
+			"host_id":          device.HostID,
+			"ip":               device.IP,
+			"state":            string(device.State),
+			"battery_level":    device.BatteryLevel,
+			"charging_state":   device.ChargingState,
 			"current_app_name": device.CurrentAppName,
-			"device_temp":     device.DeviceTemp,
+			"device_temp":      device.DeviceTemp,
 		}
 
 		// 添加连接时间（如果在线）

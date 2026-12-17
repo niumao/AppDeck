@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -14,7 +15,7 @@ import (
 
 	"appdeck/config"
 	"appdeck/database"
-	"appdeck/models"
+	"appdeck/ent"
 )
 
 type BackupInfo struct {
@@ -59,17 +60,15 @@ func (s *BackupService) CreateBackup() (*BackupInfo, error) {
 	filename := fmt.Sprintf("backup-%s.sql", timestamp)
 	filePath := filepath.Join(s.backupDir, filename)
 
-	cmd := exec.Command("mysqldump",
+	cmd := exec.Command("pg_dump",
 		"-h", s.dbConfig.Host,
-		"-P", s.dbConfig.Port,
-		"-u", s.dbConfig.User,
-		"--protocol=tcp",
-		"--single-transaction",
-		"--routines",
-		"--triggers",
+		"-p", s.dbConfig.Port,
+		"-U", s.dbConfig.User,
+		"--format=plain",
+		"--no-owner",
 		s.dbConfig.DBName,
 	)
-	cmd.Env = append(os.Environ(), fmt.Sprintf("MYSQL_PWD=%s", s.dbConfig.Password))
+	cmd.Env = append(os.Environ(), fmt.Sprintf("PGPASSWORD=%s", s.dbConfig.Password))
 
 	outFile, err := os.Create(filePath)
 	if err != nil {
@@ -83,11 +82,14 @@ func (s *BackupService) CreateBackup() (*BackupInfo, error) {
 
 	if err := cmd.Run(); err != nil {
 		os.Remove(filePath)
-		return nil, fmt.Errorf("mysqldump failed: %s", stderr.String())
+		return nil, fmt.Errorf("pg_dump failed: %s", stderr.String())
 	}
 
 	now := time.Now()
-	database.DB.Model(&models.BackupSchedule{}).Where("1=1").Update("last_backup_at", &now)
+	ctx := context.Background()
+	if schedule, err := database.DB.BackupSchedule.Query().First(ctx); err == nil {
+		schedule.Update().SetLastBackupAt(now).Save(ctx)
+	}
 
 	s.cleanOldBackups()
 
@@ -190,21 +192,21 @@ func (s *BackupService) RestoreBackup(filename string) error {
 	}
 	defer inFile.Close()
 
-	cmd := exec.Command("mysql",
+	cmd := exec.Command("psql",
 		"-h", s.dbConfig.Host,
-		"-P", s.dbConfig.Port,
-		"-u", s.dbConfig.User,
-		"--protocol=tcp",
+		"-p", s.dbConfig.Port,
+		"-U", s.dbConfig.User,
+		"-v", "ON_ERROR_STOP=1",
 		s.dbConfig.DBName,
 	)
-	cmd.Env = append(os.Environ(), fmt.Sprintf("MYSQL_PWD=%s", s.dbConfig.Password))
+	cmd.Env = append(os.Environ(), fmt.Sprintf("PGPASSWORD=%s", s.dbConfig.Password))
 	cmd.Stdin = inFile
 
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("mysql restore failed: %s", stderr.String())
+		return fmt.Errorf("psql restore failed: %s", stderr.String())
 	}
 
 	return nil
@@ -252,8 +254,8 @@ func (s *BackupService) validateFilename(filename string) error {
 }
 
 func (s *BackupService) cleanOldBackups() {
-	var schedule models.BackupSchedule
-	if err := database.DB.First(&schedule).Error; err != nil {
+	schedule, err := database.DB.BackupSchedule.Query().First(context.Background())
+	if err != nil {
 		return
 	}
 
@@ -281,23 +283,23 @@ func (s *BackupService) cleanOldBackups() {
 	}
 }
 
-func (s *BackupService) GetSchedule() (*models.BackupSchedule, error) {
-	var schedule models.BackupSchedule
-	result := database.DB.First(&schedule)
-	if result.Error != nil {
-		schedule = models.BackupSchedule{
-			Enabled:       false,
-			IntervalHours: 24,
-			MaxBackups:    20,
-		}
-		if err := database.DB.Create(&schedule).Error; err != nil {
+func (s *BackupService) GetSchedule() (*ent.BackupSchedule, error) {
+	ctx := context.Background()
+	schedule, err := database.DB.BackupSchedule.Query().First(ctx)
+	if err != nil {
+		schedule, err = database.DB.BackupSchedule.Create().
+			SetEnabled(false).
+			SetIntervalHours(24).
+			SetMaxBackups(20).
+			Save(ctx)
+		if err != nil {
 			return nil, fmt.Errorf("failed to create default schedule: %w", err)
 		}
 	}
-	return &schedule, nil
+	return schedule, nil
 }
 
-func (s *BackupService) UpdateSchedule(enabled bool, intervalHours int, maxBackups int) (*models.BackupSchedule, error) {
+func (s *BackupService) UpdateSchedule(enabled bool, intervalHours int, maxBackups int) (*ent.BackupSchedule, error) {
 	schedule, err := s.GetSchedule()
 	if err != nil {
 		return nil, err
@@ -313,15 +315,16 @@ func (s *BackupService) UpdateSchedule(enabled bool, intervalHours int, maxBacku
 		maxBackups = 100
 	}
 
-	schedule.Enabled = enabled
-	schedule.IntervalHours = intervalHours
-	schedule.MaxBackups = maxBackups
-
-	if err := database.DB.Save(schedule).Error; err != nil {
+	updated, err := schedule.Update().
+		SetEnabled(enabled).
+		SetIntervalHours(intervalHours).
+		SetMaxBackups(maxBackups).
+		Save(context.Background())
+	if err != nil {
 		return nil, fmt.Errorf("failed to update schedule: %w", err)
 	}
 
-	return schedule, nil
+	return updated, nil
 }
 
 func (s *BackupService) StartScheduler() {

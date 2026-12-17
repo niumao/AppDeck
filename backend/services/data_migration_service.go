@@ -1,14 +1,20 @@
 package services
 
 import (
+	"context"
 	"fmt"
 	"time"
 
 	"appdeck/database"
-	"appdeck/models"
-
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
+	"appdeck/ent"
+	"appdeck/ent/app"
+	"appdeck/ent/billingplan"
+	"appdeck/ent/category"
+	"appdeck/ent/globalrechargepackage"
+	"appdeck/ent/moonlighthost"
+	"appdeck/ent/planset"
+	"appdeck/ent/setting"
+	"appdeck/ent/systemconfig"
 )
 
 var ValidExportTables = []string{
@@ -25,22 +31,22 @@ type ExportMetadata struct {
 }
 
 type ExportData struct {
-	Metadata       ExportMetadata                `json:"metadata"`
-	Apps           []models.App                  `json:"apps,omitempty"`
-	Categories     []models.Category             `json:"categories,omitempty"`
-	AppCategories  []AppCategoryLink             `json:"app_categories,omitempty"`
-	PlanSets       []models.PlanSet              `json:"plan_sets,omitempty"`
-	BillingPlans   []models.BillingPlan          `json:"billing_plans,omitempty"`
-	GlobalPackages []models.GlobalRechargePackage `json:"global_packages,omitempty"`
-	SystemConfig   []models.SystemConfig         `json:"system_config,omitempty"`
-	Settings       []models.Setting              `json:"settings,omitempty"`
-	MoonlightHosts []MoonlightHostExport         `json:"moonlight_hosts,omitempty"`
-	Versions       []models.Version              `json:"versions,omitempty"`
+	Metadata       ExportMetadata               `json:"metadata"`
+	Apps           []*ent.App                   `json:"apps,omitempty"`
+	Categories     []*ent.Category              `json:"categories,omitempty"`
+	AppCategories  []AppCategoryLink            `json:"app_categories,omitempty"`
+	PlanSets       []*ent.PlanSet               `json:"plan_sets,omitempty"`
+	BillingPlans   []*ent.BillingPlan           `json:"billing_plans,omitempty"`
+	GlobalPackages []*ent.GlobalRechargePackage `json:"global_packages,omitempty"`
+	SystemConfig   []*ent.SystemConfig          `json:"system_config,omitempty"`
+	Settings       []*ent.Setting               `json:"settings,omitempty"`
+	MoonlightHosts []MoonlightHostExport        `json:"moonlight_hosts,omitempty"`
+	Versions       []*ent.Version               `json:"versions,omitempty"`
 }
 
 type AppCategoryLink struct {
-	AppID      string `json:"app_id" gorm:"column:app_id"`
-	CategoryID string `json:"category_id" gorm:"column:category_id"`
+	AppID      string `json:"app_id"`
+	CategoryID string `json:"category_id"`
 }
 
 type MoonlightHostExport struct {
@@ -56,7 +62,7 @@ type TableResult struct {
 }
 
 type DataMigrationService struct {
-	db *gorm.DB
+	db *ent.Client
 }
 
 func NewDataMigrationService() *DataMigrationService {
@@ -77,6 +83,7 @@ func (s *DataMigrationService) ValidateTableKeys(tables []string) error {
 }
 
 func (s *DataMigrationService) Export(tables []string) (*ExportData, error) {
+	ctx := context.Background()
 	tableSet := make(map[string]bool)
 	for _, t := range tables {
 		tableSet[t] = true
@@ -92,25 +99,29 @@ func (s *DataMigrationService) Export(tables []string) (*ExportData, error) {
 	}
 
 	if tableSet["categories"] {
-		var categories []models.Category
-		if err := s.db.Order("order_num").Find(&categories).Error; err != nil {
+		categories, err := s.db.Category.Query().Order(ent.Asc(category.FieldOrderNum)).All(ctx)
+		if err != nil {
 			return nil, fmt.Errorf("export categories: %w", err)
 		}
 		data.Categories = categories
 	}
 
 	if tableSet["apps"] {
-		var apps []models.App
-		if err := s.db.Order("order_num").Find(&apps).Error; err != nil {
+		apps, err := s.db.App.Query().
+			Where(app.DeletedAtIsNil()).
+			Order(ent.Asc(app.FieldOrderNum)).
+			WithCategories().
+			All(ctx)
+		if err != nil {
 			return nil, fmt.Errorf("export apps: %w", err)
 		}
 		data.Apps = apps
 
 		var links []AppCategoryLink
-		if err := s.db.Table("app_categories").
-			Where("app_id IN (SELECT id FROM apps WHERE deleted_at IS NULL)").
-			Find(&links).Error; err != nil {
-			return nil, fmt.Errorf("export app_categories: %w", err)
+		for _, a := range apps {
+			for _, c := range a.Edges.Categories {
+				links = append(links, AppCategoryLink{AppID: a.ID, CategoryID: c.ID})
+			}
 		}
 		data.AppCategories = links
 
@@ -127,48 +138,48 @@ func (s *DataMigrationService) Export(tables []string) (*ExportData, error) {
 	}
 
 	if tableSet["plan_sets"] {
-		var planSets []models.PlanSet
-		if err := s.db.Find(&planSets).Error; err != nil {
+		planSets, err := s.db.PlanSet.Query().All(ctx)
+		if err != nil {
 			return nil, fmt.Errorf("export plan_sets: %w", err)
 		}
 		data.PlanSets = planSets
 	}
 
 	if tableSet["billing_plans"] {
-		var plans []models.BillingPlan
-		if err := s.db.Find(&plans).Error; err != nil {
+		plans, err := s.db.BillingPlan.Query().All(ctx)
+		if err != nil {
 			return nil, fmt.Errorf("export billing_plans: %w", err)
 		}
 		data.BillingPlans = plans
 	}
 
 	if tableSet["global_packages"] {
-		var pkgs []models.GlobalRechargePackage
-		if err := s.db.Find(&pkgs).Error; err != nil {
+		pkgs, err := s.db.GlobalRechargePackage.Query().All(ctx)
+		if err != nil {
 			return nil, fmt.Errorf("export global_packages: %w", err)
 		}
 		data.GlobalPackages = pkgs
 	}
 
 	if tableSet["system_config"] {
-		var configs []models.SystemConfig
-		if err := s.db.Find(&configs).Error; err != nil {
+		configs, err := s.db.SystemConfig.Query().All(ctx)
+		if err != nil {
 			return nil, fmt.Errorf("export system_config: %w", err)
 		}
 		data.SystemConfig = configs
 	}
 
 	if tableSet["settings"] {
-		var settings []models.Setting
-		if err := s.db.Where("deleted_at IS NULL").Find(&settings).Error; err != nil {
+		settings, err := s.db.Setting.Query().All(ctx)
+		if err != nil {
 			return nil, fmt.Errorf("export settings: %w", err)
 		}
 		data.Settings = settings
 	}
 
 	if tableSet["moonlight_hosts"] {
-		var hosts []models.MoonlightHost
-		if err := s.db.Find(&hosts).Error; err != nil {
+		hosts, err := s.db.MoonlightHost.Query().All(ctx)
+		if err != nil {
 			return nil, fmt.Errorf("export moonlight_hosts: %w", err)
 		}
 		exports := make([]MoonlightHostExport, len(hosts))
@@ -184,8 +195,8 @@ func (s *DataMigrationService) Export(tables []string) (*ExportData, error) {
 	}
 
 	if tableSet["versions"] {
-		var versions []models.Version
-		if err := s.db.Find(&versions).Error; err != nil {
+		versions, err := s.db.Version.Query().All(ctx)
+		if err != nil {
 			return nil, fmt.Errorf("export versions: %w", err)
 		}
 		data.Versions = versions
@@ -199,85 +210,100 @@ func (s *DataMigrationService) Import(data *ExportData) (map[string]*TableResult
 		return nil, fmt.Errorf("unsupported export format version: %d", data.Metadata.Version)
 	}
 
+	ctx := context.Background()
 	results := make(map[string]*TableResult)
 
-	err := s.db.Transaction(func(tx *gorm.DB) error {
+	err := ent.WithTx(ctx, s.db, func(tx *ent.Tx) error {
 		if len(data.Categories) > 0 {
-			r, err := upsertSlice(tx, data.Categories)
-			if err != nil {
-				return fmt.Errorf("import categories: %w", err)
+			r := &TableResult{}
+			for _, item := range data.Categories {
+				if err := upsertCategory(ctx, tx, item, r); err != nil {
+					return fmt.Errorf("import categories: %w", err)
+				}
 			}
 			results["categories"] = r
 		}
 
 		if len(data.SystemConfig) > 0 {
-			r, err := upsertSlice(tx, data.SystemConfig)
-			if err != nil {
-				return fmt.Errorf("import system_config: %w", err)
+			r := &TableResult{}
+			for _, item := range data.SystemConfig {
+				if err := upsertSystemConfig(ctx, tx, item, r); err != nil {
+					return fmt.Errorf("import system_config: %w", err)
+				}
 			}
 			results["system_config"] = r
 		}
 
 		if len(data.Settings) > 0 {
-			r, err := upsertSlice(tx, data.Settings)
-			if err != nil {
-				return fmt.Errorf("import settings: %w", err)
+			r := &TableResult{}
+			for _, item := range data.Settings {
+				if err := upsertSetting(ctx, tx, item, r); err != nil {
+					return fmt.Errorf("import settings: %w", err)
+				}
 			}
 			results["settings"] = r
 		}
 
 		if len(data.Versions) > 0 {
-			r, err := upsertSlice(tx, data.Versions)
-			if err != nil {
-				return fmt.Errorf("import versions: %w", err)
+			r := &TableResult{}
+			for _, item := range data.Versions {
+				if err := upsertVersion(ctx, tx, item, r); err != nil {
+					return fmt.Errorf("import versions: %w", err)
+				}
 			}
 			results["versions"] = r
 		}
 
 		if len(data.PlanSets) > 0 {
-			r, err := upsertSlice(tx, data.PlanSets)
-			if err != nil {
-				return fmt.Errorf("import plan_sets: %w", err)
+			r := &TableResult{}
+			for _, item := range data.PlanSets {
+				if err := upsertPlanSet(ctx, tx, item, r); err != nil {
+					return fmt.Errorf("import plan_sets: %w", err)
+				}
 			}
 			results["plan_sets"] = r
 		}
 
 		if len(data.BillingPlans) > 0 {
-			r, err := upsertSlice(tx, data.BillingPlans)
-			if err != nil {
-				return fmt.Errorf("import billing_plans: %w", err)
+			r := &TableResult{}
+			for _, item := range data.BillingPlans {
+				if err := upsertBillingPlan(ctx, tx, item, r); err != nil {
+					return fmt.Errorf("import billing_plans: %w", err)
+				}
 			}
 			results["billing_plans"] = r
 		}
 
 		if len(data.GlobalPackages) > 0 {
-			r, err := upsertSlice(tx, data.GlobalPackages)
-			if err != nil {
-				return fmt.Errorf("import global_packages: %w", err)
+			r := &TableResult{}
+			for _, item := range data.GlobalPackages {
+				if err := upsertGlobalPackage(ctx, tx, item, r); err != nil {
+					return fmt.Errorf("import global_packages: %w", err)
+				}
 			}
 			results["global_packages"] = r
 		}
 
 		if len(data.Apps) > 0 {
-			r, err := upsertSlice(tx, data.Apps)
-			if err != nil {
-				return fmt.Errorf("import apps: %w", err)
+			r := &TableResult{}
+			for _, item := range data.Apps {
+				if err := upsertApp(ctx, tx, item, r); err != nil {
+					return fmt.Errorf("import apps: %w", err)
+				}
 			}
 			results["apps"] = r
 		}
 
 		if len(data.AppCategories) > 0 {
-			appIDs := make([]string, len(data.Apps))
-			for i, a := range data.Apps {
-				appIDs[i] = a.ID
-			}
-			if len(appIDs) > 0 {
-				if err := tx.Table("app_categories").Where("app_id IN ?", appIDs).Delete(nil).Error; err != nil {
-					return fmt.Errorf("clear app_categories: %w", err)
-				}
-			}
+			byApp := make(map[string][]string)
 			for _, link := range data.AppCategories {
-				if err := tx.Table("app_categories").Create(&link).Error; err != nil {
+				byApp[link.AppID] = append(byApp[link.AppID], link.CategoryID)
+			}
+			for _, a := range data.Apps {
+				if _, err := tx.App.UpdateOneID(a.ID).
+					ClearCategories().
+					AddCategoryIDs(byApp[a.ID]...).
+					Save(ctx); err != nil {
 					return fmt.Errorf("import app_categories: %w", err)
 				}
 			}
@@ -287,24 +313,26 @@ func (s *DataMigrationService) Import(data *ExportData) (map[string]*TableResult
 		if len(data.MoonlightHosts) > 0 {
 			r := &TableResult{}
 			for _, h := range data.MoonlightHosts {
-				host := models.MoonlightHost{
-					ID:      h.ID,
-					Host:    h.Host,
-					Port:    h.Port,
-					Enabled: h.Enabled,
+				exists, err := tx.MoonlightHost.Query().Where(moonlighthost.ID(h.ID)).Exist(ctx)
+				if err != nil {
+					return fmt.Errorf("check moonlight_host: %w", err)
 				}
-				var existing models.MoonlightHost
-				if tx.Where("id = ?", h.ID).First(&existing).Error == nil {
-					if err := tx.Model(&existing).Updates(map[string]interface{}{
-						"host":    h.Host,
-						"port":    h.Port,
-						"enabled": h.Enabled,
-					}).Error; err != nil {
+				if exists {
+					if _, err := tx.MoonlightHost.UpdateOneID(h.ID).
+						SetHost(h.Host).
+						SetPort(h.Port).
+						SetEnabled(h.Enabled).
+						Save(ctx); err != nil {
 						return fmt.Errorf("update moonlight_host: %w", err)
 					}
 					r.Updated++
 				} else {
-					if err := tx.Create(&host).Error; err != nil {
+					if _, err := tx.MoonlightHost.Create().
+						SetID(h.ID).
+						SetHost(h.Host).
+						SetPort(h.Port).
+						SetEnabled(h.Enabled).
+						Save(ctx); err != nil {
 						return fmt.Errorf("create moonlight_host: %w", err)
 					}
 					r.Created++
@@ -322,18 +350,190 @@ func (s *DataMigrationService) Import(data *ExportData) (map[string]*TableResult
 	return results, nil
 }
 
-func upsertSlice[T any](tx *gorm.DB, items []T) (*TableResult, error) {
-	r := &TableResult{}
-	for _, item := range items {
-		result := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&item)
-		if result.Error != nil {
-			return nil, result.Error
-		}
-		if result.RowsAffected == 1 {
-			r.Created++
-		} else {
-			r.Updated++
-		}
+// Each upsertX below does an explicit existence check before writing, so
+// created-vs-updated is determined directly rather than inferred from
+// RowsAffected -- the old GORM version relied on MySQL's
+// INSERT...ON DUPLICATE KEY UPDATE returning 1 for insert / 2 for update,
+// which Postgres's ON CONFLICT DO UPDATE doesn't replicate (it always
+// reports 1 either way).
+
+func upsertCategory(ctx context.Context, tx *ent.Tx, item *ent.Category, r *TableResult) error {
+	exists, err := tx.Category.Query().Where(category.ID(item.ID)).Exist(ctx)
+	if err != nil {
+		return err
 	}
-	return r, nil
+	if exists {
+		_, err = tx.Category.UpdateOneID(item.ID).SetName(item.Name).SetOrderNum(item.OrderNum).Save(ctx)
+		r.Updated++
+	} else {
+		_, err = tx.Category.Create().SetID(item.ID).SetName(item.Name).SetOrderNum(item.OrderNum).Save(ctx)
+		r.Created++
+	}
+	return err
+}
+
+// SystemConfig has a DB-assigned int id (no custom id field), so it can't be
+// recreated with a specific ID on import -- match by its natural key instead.
+func upsertSystemConfig(ctx context.Context, tx *ent.Tx, item *ent.SystemConfig, r *TableResult) error {
+	existing, err := tx.SystemConfig.Query().Where(systemconfig.Key(item.Key)).Only(ctx)
+	if err != nil && !ent.IsNotFound(err) {
+		return err
+	}
+	if existing != nil {
+		_, err = existing.Update().SetValue(item.Value).SetDescription(item.Description).Save(ctx)
+		r.Updated++
+	} else {
+		_, err = tx.SystemConfig.Create().
+			SetKey(item.Key).SetValue(item.Value).SetDescription(item.Description).
+			Save(ctx)
+		r.Created++
+	}
+	return err
+}
+
+func upsertSetting(ctx context.Context, tx *ent.Tx, item *ent.Setting, r *TableResult) error {
+	exists, err := tx.Setting.Query().Where(setting.ID(item.ID)).Exist(ctx)
+	if err != nil {
+		return err
+	}
+	if exists {
+		_, err = tx.Setting.UpdateOneID(item.ID).SetKey(item.Key).SetValue(item.Value).Save(ctx)
+		r.Updated++
+	} else {
+		_, err = tx.Setting.Create().SetID(item.ID).SetKey(item.Key).SetValue(item.Value).Save(ctx)
+		r.Created++
+	}
+	return err
+}
+
+// Version is a singleton row with a DB-assigned int id -- there's only ever
+// one, identified by existing or not, not by matching its (unsettable) ID.
+func upsertVersion(ctx context.Context, tx *ent.Tx, item *ent.Version, r *TableResult) error {
+	existing, err := tx.Version.Query().First(ctx)
+	if err != nil && !ent.IsNotFound(err) {
+		return err
+	}
+	if existing == nil {
+		_, err = tx.Version.Create().SetVersion(item.Version).Save(ctx)
+		r.Created++
+		return err
+	}
+	_, err = existing.Update().SetVersion(item.Version).Save(ctx)
+	r.Updated++
+	return err
+}
+
+func upsertPlanSet(ctx context.Context, tx *ent.Tx, item *ent.PlanSet, r *TableResult) error {
+	exists, err := tx.PlanSet.Query().Where(planset.ID(item.ID)).Exist(ctx)
+	if err != nil {
+		return err
+	}
+	if exists {
+		b := tx.PlanSet.UpdateOneID(item.ID).
+			SetName(item.Name).SetDescription(item.Description).
+			SetIsDefault(item.IsDefault).SetStatus(item.Status)
+		if item.StandardPlanID != nil {
+			b = b.SetStandardPlanID(*item.StandardPlanID)
+		}
+		if item.GlobalRatePlanID != nil {
+			b = b.SetGlobalRatePlanID(*item.GlobalRatePlanID)
+		}
+		if _, err := b.Save(ctx); err != nil {
+			return err
+		}
+		r.Updated++
+		return nil
+	}
+
+	b := tx.PlanSet.Create().SetID(item.ID).
+		SetName(item.Name).SetDescription(item.Description).
+		SetIsDefault(item.IsDefault).SetStatus(item.Status)
+	if item.StandardPlanID != nil {
+		b = b.SetStandardPlanID(*item.StandardPlanID)
+	}
+	if item.GlobalRatePlanID != nil {
+		b = b.SetGlobalRatePlanID(*item.GlobalRatePlanID)
+	}
+	if _, err := b.Save(ctx); err != nil {
+		return err
+	}
+	r.Created++
+	return nil
+}
+
+func upsertBillingPlan(ctx context.Context, tx *ent.Tx, item *ent.BillingPlan, r *TableResult) error {
+	exists, err := tx.BillingPlan.Query().Where(billingplan.ID(item.ID)).Exist(ctx)
+	if err != nil {
+		return err
+	}
+	if exists {
+		b := tx.BillingPlan.UpdateOneID(item.ID).
+			SetName(item.Name).SetRate(item.Rate).SetUnit(item.Unit).
+			SetType(item.Type).SetPriceCents(item.PriceCents).SetGivesMinutes(item.GivesMinutes).
+			SetDescription(item.Description).SetIsDefault(item.IsDefault).SetStatus(item.Status)
+		if item.PlanSetID != nil {
+			b = b.SetPlanSetID(*item.PlanSetID)
+		}
+		_, err = b.Save(ctx)
+		r.Updated++
+	} else {
+		b := tx.BillingPlan.Create().SetID(item.ID).
+			SetName(item.Name).SetRate(item.Rate).SetUnit(item.Unit).
+			SetType(item.Type).SetPriceCents(item.PriceCents).SetGivesMinutes(item.GivesMinutes).
+			SetDescription(item.Description).SetIsDefault(item.IsDefault).SetStatus(item.Status)
+		if item.PlanSetID != nil {
+			b = b.SetPlanSetID(*item.PlanSetID)
+		}
+		_, err = b.Save(ctx)
+		r.Created++
+	}
+	return err
+}
+
+func upsertGlobalPackage(ctx context.Context, tx *ent.Tx, item *ent.GlobalRechargePackage, r *TableResult) error {
+	exists, err := tx.GlobalRechargePackage.Query().Where(globalrechargepackage.ID(item.ID)).Exist(ctx)
+	if err != nil {
+		return err
+	}
+	if exists {
+		_, err = tx.GlobalRechargePackage.UpdateOneID(item.ID).
+			SetName(item.Name).SetPriceCents(item.PriceCents).SetRealCents(item.RealCents).
+			SetBonusCents(item.BonusCents).SetSortOrder(item.SortOrder).SetStatus(item.Status).
+			Save(ctx)
+		r.Updated++
+	} else {
+		_, err = tx.GlobalRechargePackage.Create().SetID(item.ID).
+			SetName(item.Name).SetPriceCents(item.PriceCents).SetRealCents(item.RealCents).
+			SetBonusCents(item.BonusCents).SetSortOrder(item.SortOrder).SetStatus(item.Status).
+			Save(ctx)
+		r.Created++
+	}
+	return err
+}
+
+func upsertApp(ctx context.Context, tx *ent.Tx, item *ent.App, r *TableResult) error {
+	exists, err := tx.App.Query().Where(app.ID(item.ID)).Exist(ctx)
+	if err != nil {
+		return err
+	}
+	if exists {
+		_, err = tx.App.UpdateOneID(item.ID).
+			SetName(item.Name).SetDescription(item.Description).
+			SetIconURL(item.IconURL).SetBigPicURL(item.BigPicURL).
+			SetLaunchParam(item.LaunchParam).SetLaunchType(item.LaunchType).
+			SetRetroarchCore(item.RetroarchCore).SetRetroarchRom(item.RetroarchRom).
+			SetTitleID(item.TitleID).SetOrderNum(item.OrderNum).SetClickCount(item.ClickCount).
+			Save(ctx)
+		r.Updated++
+	} else {
+		_, err = tx.App.Create().SetID(item.ID).
+			SetName(item.Name).SetDescription(item.Description).
+			SetIconURL(item.IconURL).SetBigPicURL(item.BigPicURL).
+			SetLaunchParam(item.LaunchParam).SetLaunchType(item.LaunchType).
+			SetRetroarchCore(item.RetroarchCore).SetRetroarchRom(item.RetroarchRom).
+			SetTitleID(item.TitleID).SetOrderNum(item.OrderNum).SetClickCount(item.ClickCount).
+			Save(ctx)
+		r.Created++
+	}
+	return err
 }

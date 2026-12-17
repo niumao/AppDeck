@@ -68,5 +68,3 @@ func (h *AppsHandler) GetFullData(c *gin.Context) {
 		},
 	})
 }
-
-

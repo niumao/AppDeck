@@ -1,9 +1,10 @@
 package services
 
 import (
-	"appdeck/database"
-	"appdeck/models"
+	"context"
 	"time"
+
+	"appdeck/database"
 )
 
 // RevenueService 收入服务
@@ -25,12 +26,12 @@ type RevenueSummaryParams struct {
 
 // BreakdownItem 收入分解数据项
 type BreakdownItem struct {
-	PeriodStart     string `json:"period_start"`      // ISO 8601
-	PeriodEnd       string `json:"period_end"`        // ISO 8601
-	RevenueCents    int    `json:"revenue_cents"`     // 实际收入（分）
-	SessionCount    int    `json:"session_count"`     // 完成会话数
-	DurationMinutes int    `json:"duration_minutes"`  // 总会话时长（分钟）
-	UserCount       int    `json:"user_count"`        // 活跃用户数
+	PeriodStart     string `json:"period_start"`     // ISO 8601
+	PeriodEnd       string `json:"period_end"`       // ISO 8601
+	RevenueCents    int    `json:"revenue_cents"`    // 实际收入（分）
+	SessionCount    int    `json:"session_count"`    // 完成会话数
+	DurationMinutes int    `json:"duration_minutes"` // 总会话时长（分钟）
+	UserCount       int    `json:"user_count"`       // 活跃用户数
 }
 
 // BreakdownPagination 分解数据分页响应
@@ -55,70 +56,51 @@ type RevenueSummary struct {
 }
 
 // GetRevenueSummary 获取收入汇总数据
+//
+// These are ad-hoc aggregate (SUM/COUNT DISTINCT) reporting queries that
+// don't fit ent's query builder well, so they go straight through the raw
+// *sql.DB behind the ent client (database.SQLDB) instead.
 func (s *RevenueService) GetRevenueSummary(params RevenueSummaryParams) (*RevenueSummary, error) {
-	db := database.DB
+	ctx := context.Background()
+	db := database.SQLDB
 
-	// 查询总体统计（完成的会话：ended_at IS NOT NULL）
-	var totalRevenueCents int64
-	var totalSessions int64
-	var totalDurationSec int64
-	var activeUsersCount int64
+	var totalRevenueCents, totalSessions, totalDurationSec, activeUsersCount int64
 
-	query := db.Model(&models.BillingSession{}).
-		Where("ended_at IS NOT NULL").
-		Where("started_at >= ? AND started_at <= ?", params.DateFrom, params.DateTo)
-
-	if err := query.Select("COALESCE(SUM(total_cost), 0)").Scan(&totalRevenueCents).Error; err != nil {
-		return nil, err
-	}
-
-	if err := query.Count(&totalSessions).Error; err != nil {
-		return nil, err
-	}
-
-	if err := query.Select("COALESCE(SUM(duration_sec), 0)").Scan(&totalDurationSec).Error; err != nil {
-		return nil, err
-	}
-
-	if err := query.Select("COUNT(DISTINCT user_id)").Scan(&activeUsersCount).Error; err != nil {
+	if err := db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(total_cost), 0), COUNT(*), COALESCE(SUM(duration_sec), 0), COUNT(DISTINCT user_id)
+		 FROM billing_sessions WHERE ended_at IS NOT NULL AND started_at >= $1 AND started_at <= $2`,
+		params.DateFrom, params.DateTo,
+	).Scan(&totalRevenueCents, &totalSessions, &totalDurationSec, &activeUsersCount); err != nil {
 		return nil, err
 	}
 
 	// Query recharge order stats
-	var globalPackageSales int64
-	var tenantPackageSales int64
-	var totalRefunds int64
-	var totalBonusIssued int64
+	var globalPackageSales, tenantPackageSales, totalRefunds, totalBonusIssued int64
 
-	// Global package sales: SUM(amount_cents) WHERE scope='global' AND status=1
-	if err := db.Model(&models.RechargeOrder{}).
-		Where("scope = ? AND status = ?", "global", 1).
-		Select("COALESCE(SUM(amount_cents), 0)").
-		Scan(&globalPackageSales).Error; err != nil {
+	if err := db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(amount_cents), 0) FROM recharge_orders WHERE scope = $1 AND status = $2`,
+		"global", 1,
+	).Scan(&globalPackageSales); err != nil {
 		return nil, err
 	}
 
-	// Tenant package sales: SUM(amount_cents) WHERE scope='tenant' AND status=1
-	if err := db.Model(&models.RechargeOrder{}).
-		Where("scope = ? AND status = ?", "tenant", 1).
-		Select("COALESCE(SUM(amount_cents), 0)").
-		Scan(&tenantPackageSales).Error; err != nil {
+	if err := db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(amount_cents), 0) FROM recharge_orders WHERE scope = $1 AND status = $2`,
+		"tenant", 1,
+	).Scan(&tenantPackageSales); err != nil {
 		return nil, err
 	}
 
-	// Total refunds: SUM(refunded_cents) WHERE status IN (1,3)
-	if err := db.Model(&models.RechargeOrder{}).
-		Where("status IN ?", []int{1, 3}).
-		Select("COALESCE(SUM(refunded_cents), 0)").
-		Scan(&totalRefunds).Error; err != nil {
+	if err := db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(refunded_cents), 0) FROM recharge_orders WHERE status IN (1, 3)`,
+	).Scan(&totalRefunds); err != nil {
 		return nil, err
 	}
 
-	// Total bonus issued: SUM(bonus_cents) WHERE scope='global' AND status=1
-	if err := db.Model(&models.RechargeOrder{}).
-		Where("scope = ? AND status = ?", "global", 1).
-		Select("COALESCE(SUM(bonus_cents), 0)").
-		Scan(&totalBonusIssued).Error; err != nil {
+	if err := db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(bonus_cents), 0) FROM recharge_orders WHERE scope = $1 AND status = $2`,
+		"global", 1,
+	).Scan(&totalBonusIssued); err != nil {
 		return nil, err
 	}
 
@@ -143,7 +125,8 @@ func (s *RevenueService) GetRevenueSummary(params RevenueSummaryParams) (*Revenu
 
 // generateBreakdown 生成按时间段分解的数据（分页）
 func (s *RevenueService) generateBreakdown(params RevenueSummaryParams) (BreakdownPagination, error) {
-	db := database.DB
+	ctx := context.Background()
+	db := database.SQLDB
 
 	// 计算所有日期段（降序，最新的在前）
 	periods := s.calculatePeriods(params)
@@ -173,32 +156,13 @@ func (s *RevenueService) generateBreakdown(params RevenueSummaryParams) (Breakdo
 	var results []BreakdownItem
 
 	for _, period := range pagePeriods {
-		var revenueCents int64
-		var sessionCount int64
-		var durationSec int64
-		var userCount int64
+		var revenueCents, sessionCount, durationSec, userCount int64
 
-		query := db.Model(&models.BillingSession{}).
-			Where("ended_at IS NOT NULL").
-			Where("started_at >= ? AND started_at < ?", period.Start, period.End)
-
-		// 收入
-		if err := query.Select("COALESCE(SUM(total_cost), 0)").Scan(&revenueCents).Error; err != nil {
-			return BreakdownPagination{}, err
-		}
-
-		// 会话数
-		if err := query.Count(&sessionCount).Error; err != nil {
-			return BreakdownPagination{}, err
-		}
-
-		// 时长
-		if err := query.Select("COALESCE(SUM(duration_sec), 0)").Scan(&durationSec).Error; err != nil {
-			return BreakdownPagination{}, err
-		}
-
-		// 用户数
-		if err := query.Select("COUNT(DISTINCT user_id)").Scan(&userCount).Error; err != nil {
+		if err := db.QueryRowContext(ctx,
+			`SELECT COALESCE(SUM(total_cost), 0), COUNT(*), COALESCE(SUM(duration_sec), 0), COUNT(DISTINCT user_id)
+			 FROM billing_sessions WHERE ended_at IS NOT NULL AND started_at >= $1 AND started_at < $2`,
+			period.Start, period.End,
+		).Scan(&revenueCents, &sessionCount, &durationSec, &userCount); err != nil {
 			return BreakdownPagination{}, err
 		}
 

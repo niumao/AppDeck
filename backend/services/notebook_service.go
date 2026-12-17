@@ -1,12 +1,10 @@
 package services
 
 import (
-	"errors"
+	"context"
 
 	"appdeck/database"
-	"appdeck/models"
-
-	"gorm.io/gorm"
+	"appdeck/ent"
 )
 
 type NotebookService struct{}
@@ -24,10 +22,9 @@ func NewNotebookService() *NotebookService {
 // GetNote retrieves the notebook content for an admin user.
 // Returns "" (not an error) if the user has no note yet.
 func (s *NotebookService) GetNote(userID string) (string, error) {
-	var note models.AdminNotebook
-	err := database.DB.Where("user_id = ?", userID).First(&note).Error
+	note, err := database.DB.AdminNotebook.Get(context.Background(), userID)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if ent.IsNotFound(err) {
 			return "", nil
 		}
 		return "", err
@@ -37,27 +34,19 @@ func (s *NotebookService) GetNote(userID string) (string, error) {
 
 // SaveNote creates or updates the notebook content for an admin user,
 // returning the saved record (so callers can read back UpdatedAt).
-func (s *NotebookService) SaveNote(userID string, content string) (*models.AdminNotebook, error) {
-	var note models.AdminNotebook
-	err := database.DB.Where("user_id = ?", userID).First(&note).Error
+func (s *NotebookService) SaveNote(userID string, content string) (*ent.AdminNotebook, error) {
+	ctx := context.Background()
+	note, err := database.DB.AdminNotebook.Get(ctx, userID)
 
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			note = models.AdminNotebook{
-				UserID:  userID,
-				Content: content,
-			}
-			if err := database.DB.Create(&note).Error; err != nil {
-				return nil, err
-			}
-			return &note, nil
+		if ent.IsNotFound(err) {
+			return database.DB.AdminNotebook.Create().
+				SetID(userID).
+				SetContent(content).
+				Save(ctx)
 		}
 		return nil, err
 	}
 
-	note.Content = content
-	if err := database.DB.Save(&note).Error; err != nil {
-		return nil, err
-	}
-	return &note, nil
+	return note.Update().SetContent(content).Save(ctx)
 }

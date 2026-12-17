@@ -1,10 +1,13 @@
 package tenant
 
 import (
-	"appdeck/database"
-	"appdeck/models"
+	"context"
 	"net/http"
 	"time"
+
+	"appdeck/database"
+	"appdeck/ent"
+	"appdeck/ent/registereddevice"
 
 	"github.com/gin-gonic/gin"
 )
@@ -19,9 +22,11 @@ func NewRevenueHandler() *RevenueHandler {
 func (h *RevenueHandler) GetDevices(c *gin.Context) {
 	tenantID := c.GetString("tenant_id")
 
-	var devices []models.RegisteredDevice
-	if err := database.DB.Where("tenant_id = ?", tenantID).
-		Order("device_name ASC").Find(&devices).Error; err != nil {
+	devices, err := database.DB.RegisteredDevice.Query().
+		Where(registereddevice.TenantID(tenantID)).
+		Order(ent.Asc(registereddevice.FieldDeviceName)).
+		All(context.Background())
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
 			"message": "Failed to retrieve devices",
@@ -48,6 +53,7 @@ type deviceRevenue struct {
 
 // GetRevenue handles GET /tenant/revenue
 func (h *RevenueHandler) GetRevenue(c *gin.Context) {
+	ctx := context.Background()
 	tenantID := c.GetString("tenant_id")
 
 	// Parse date range
@@ -93,13 +99,13 @@ func (h *RevenueHandler) GetRevenue(c *gin.Context) {
 	registeredDeviceID := c.Query("registered_device_id")
 
 	// Get tenant's devices
-	deviceQuery := database.DB.Model(&models.RegisteredDevice{}).Where("tenant_id = ?", tenantID)
+	deviceQuery := database.DB.RegisteredDevice.Query().Where(registereddevice.TenantID(tenantID))
 	if registeredDeviceID != "" {
-		deviceQuery = deviceQuery.Where("id = ?", registeredDeviceID)
+		deviceQuery = deviceQuery.Where(registereddevice.ID(registeredDeviceID))
 	}
 
-	var devices []models.RegisteredDevice
-	if err := deviceQuery.Find(&devices).Error; err != nil {
+	devices, err := deviceQuery.All(ctx)
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
 			"message": "Failed to retrieve devices",
@@ -115,15 +121,16 @@ func (h *RevenueHandler) GetRevenue(c *gin.Context) {
 	}
 
 	// Query revenue per device
-	var results []struct {
-		MachineCode   string `gorm:"column:machine_code"`
-		SessionCount  int64  `gorm:"column:session_count"`
-		TotalCost     int64  `gorm:"column:total_cost"`
-		TotalDuration int64  `gorm:"column:total_duration"`
+	type revenueRow struct {
+		MachineCode   string
+		SessionCount  int64
+		TotalCost     int64
+		TotalDuration int64
 	}
+	var results []revenueRow
 
 	if len(machineCodes) > 0 {
-		database.DB.Raw(`
+		rows, err := database.SQLDB.QueryContext(ctx, `
 			SELECT uc.machine_code,
 				COUNT(bs.id) AS session_count,
 				COALESCE(SUM(bs.total_cost), 0) AS total_cost,
@@ -131,10 +138,19 @@ func (h *RevenueHandler) GetRevenue(c *gin.Context) {
 			FROM user_clients uc
 			INNER JOIN billing_sessions bs ON bs.client_id = uc.id
 				AND bs.ended_at IS NOT NULL
-				AND bs.started_at >= ? AND bs.started_at <= ?
-			WHERE uc.machine_code IN ?
+				AND bs.started_at >= $1 AND bs.started_at <= $2
+			WHERE uc.machine_code = ANY($3)
 			GROUP BY uc.machine_code
-		`, dateFrom, dateTo, machineCodes).Scan(&results)
+		`, dateFrom, dateTo, machineCodes)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var r revenueRow
+				if rows.Scan(&r.MachineCode, &r.SessionCount, &r.TotalCost, &r.TotalDuration) == nil {
+					results = append(results, r)
+				}
+			}
+		}
 	}
 
 	// Build response

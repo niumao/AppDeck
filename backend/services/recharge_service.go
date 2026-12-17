@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"crypto/md5"
 	"encoding/base64"
 	"encoding/hex"
@@ -15,12 +16,16 @@ import (
 
 	"appdeck/config"
 	"appdeck/database"
+	"appdeck/ent"
+	"appdeck/ent/globalrechargepackage"
+	"appdeck/ent/planset"
+	"appdeck/ent/predicate"
+	"appdeck/ent/rechargeorder"
+	"appdeck/ent/user"
 	"appdeck/models"
 
 	"github.com/google/uuid"
 	"github.com/skip2/go-qrcode"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // RechargeService 充值服务
@@ -138,25 +143,21 @@ func NewRechargeService(cfg *config.Config) *RechargeService {
 }
 
 // GetPackages 获取充值套餐列表（仅活跃）
-func (s *RechargeService) GetPackages() ([]models.GlobalRechargePackage, error) {
-	var packages []models.GlobalRechargePackage
-	if err := database.DB.Where("status = ?", 1).Order("sort_order ASC").Find(&packages).Error; err != nil {
-		return nil, err
-	}
-	return packages, nil
+func (s *RechargeService) GetPackages() ([]*ent.GlobalRechargePackage, error) {
+	return database.DB.GlobalRechargePackage.Query().
+		Where(globalrechargepackage.Status(1)).
+		Order(ent.Asc(globalrechargepackage.FieldSortOrder)).
+		All(context.Background())
 }
 
 // GetPackageByID 根据ID获取套餐
-func (s *RechargeService) GetPackageByID(id string) (*models.GlobalRechargePackage, error) {
-	var pkg models.GlobalRechargePackage
-	if err := database.DB.First(&pkg, "id = ?", id).Error; err != nil {
-		return nil, err
-	}
-	return &pkg, nil
+func (s *RechargeService) GetPackageByID(id string) (*ent.GlobalRechargePackage, error) {
+	return database.DB.GlobalRechargePackage.Get(context.Background(), id)
 }
 
 // CreateOrder 创建充值订单
 func (s *RechargeService) CreateOrder(userID, packageID, clientIP string) (*CreateOrderResult, error) {
+	ctx := context.Background()
 	// 获取套餐信息
 	pkg, err := s.GetPackageByID(packageID)
 	if err != nil {
@@ -184,22 +185,19 @@ func (s *RechargeService) CreateOrder(userID, packageID, clientIP string) (*Crea
 	}
 
 	// 保存订单到数据库（存储原始微信URL）
-	order := &models.RechargeOrder{
-		ID:               uuid.New().String(),
-		UserID:           userID,
-		OrderNo:          orderNo,
-		PackageID:        pkg.ID,
-		PackageName:      pkg.Name,
-		AmountCents:      pkg.PriceCents,
-		BonusCents:       pkg.BonusCents,
-		TotalCreditCents: pkg.PriceCents + pkg.BonusCents,
-		Status:           models.RechargeOrderStatusPending,
-		QRCodeURL:        wechatURL, // 存储原始URL
-		CreatedAt:        time.Now(),
-		ExpiresAt:        expiresAt,
-	}
-
-	if err := database.DB.Create(order).Error; err != nil {
+	_, err = database.DB.RechargeOrder.Create().
+		SetUserID(userID).
+		SetOrderNo(orderNo).
+		SetPackageID(pkg.ID).
+		SetPackageName(pkg.Name).
+		SetAmountCents(pkg.PriceCents).
+		SetBonusCents(pkg.BonusCents).
+		SetTotalCreditCents(pkg.PriceCents + pkg.BonusCents).
+		SetStatus(models.RechargeOrderStatusPending).
+		SetQrCodeURL(wechatURL). // 存储原始URL
+		SetExpiresAt(expiresAt).
+		Save(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("保存订单失败: %w", err)
 	}
 
@@ -213,6 +211,7 @@ func (s *RechargeService) CreateOrder(userID, packageID, clientIP string) (*Crea
 
 // CreateOrderJSAPI 创建 JSAPI 充值订单
 func (s *RechargeService) CreateOrderJSAPI(userID, packageID, openID, clientIP string) (*CreateOrderJSAPIResult, error) {
+	ctx := context.Background()
 	// 获取套餐信息
 	pkg, err := s.GetPackageByID(packageID)
 	if err != nil {
@@ -241,22 +240,19 @@ func (s *RechargeService) CreateOrderJSAPI(userID, packageID, openID, clientIP s
 	payParams := s.generateJSAPIPayParams(prepayID)
 
 	// 保存订单到数据库
-	order := &models.RechargeOrder{
-		ID:               uuid.New().String(),
-		UserID:           userID,
-		OrderNo:          orderNo,
-		PackageID:        pkg.ID,
-		PackageName:      pkg.Name,
-		AmountCents:      pkg.PriceCents,
-		BonusCents:       pkg.BonusCents,
-		TotalCreditCents: pkg.PriceCents + pkg.BonusCents,
-		Status:           models.RechargeOrderStatusPending,
-		QRCodeURL:        "", // JSAPI 不需要二维码
-		CreatedAt:        time.Now(),
-		ExpiresAt:        expiresAt,
-	}
-
-	if err := database.DB.Create(order).Error; err != nil {
+	_, err = database.DB.RechargeOrder.Create().
+		SetUserID(userID).
+		SetOrderNo(orderNo).
+		SetPackageID(pkg.ID).
+		SetPackageName(pkg.Name).
+		SetAmountCents(pkg.PriceCents).
+		SetBonusCents(pkg.BonusCents).
+		SetTotalCreditCents(pkg.PriceCents + pkg.BonusCents).
+		SetStatus(models.RechargeOrderStatusPending).
+		SetQrCodeURL(""). // JSAPI 不需要二维码
+		SetExpiresAt(expiresAt).
+		Save(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("保存订单失败: %w", err)
 	}
 
@@ -269,16 +265,19 @@ func (s *RechargeService) CreateOrderJSAPI(userID, packageID, openID, clientIP s
 }
 
 // CreateTenantOrder 创建租户套餐订单
-func (s *RechargeService) CreateTenantOrder(userID, tenantID, planSetID string, plan *models.BillingPlan, clientIP string) (*CreateOrderResult, error) {
+func (s *RechargeService) CreateTenantOrder(userID, tenantID, planSetID string, plan *ent.BillingPlan, clientIP string) (*CreateOrderResult, error) {
+	ctx := context.Background()
 	// Validate plan type
 	if plan.Type != "package" {
 		return nil, fmt.Errorf("计费方案类型错误")
 	}
 
 	// Get the plan set's standard plan for rate snapshot
-	var planSet models.PlanSet
-	err := database.DB.Preload("StandardPlan").Where("id = ?", planSetID).First(&planSet).Error
-	if err != nil || planSet.StandardPlan == nil {
+	ps, err := database.DB.PlanSet.Query().
+		Where(planset.ID(planSetID)).
+		WithStandardPlan().
+		Only(ctx)
+	if err != nil || ps.Edges.StandardPlan == nil {
 		return nil, fmt.Errorf("计费方案集配置错误")
 	}
 
@@ -299,32 +298,29 @@ func (s *RechargeService) CreateTenantOrder(userID, tenantID, planSetID string, 
 	}
 
 	// Create order in database
-	order := &models.RechargeOrder{
-		ID:                   uuid.New().String(),
-		UserID:               userID,
-		OrderNo:              orderNo,
-		PackageID:            plan.ID,
-		PackageName:          plan.Name,
-		AmountCents:          plan.PriceCents,
-		BonusCents:           0,
-		TotalCreditCents:     plan.PriceCents,
-		Status:               models.RechargeOrderStatusPending,
-		Scope:                "tenant",
-		TenantID:             &tenantID,
-		PlanSetID:            &planSetID,
-		PlanID:               &plan.ID,
-		StandardRateSnapshot: planSet.StandardPlan.Rate,
-		StandardUnitSnapshot: planSet.StandardPlan.Unit,
-		MinutesCredited:      plan.GivesMinutes,
-		MinutesRemaining:     0, // will be set on payment
-		RealCents:            plan.PriceCents,
-		RealCentsRemaining:   0,         // not applicable for tenant orders
-		QRCodeURL:            wechatURL, // store original WeChat URL
-		CreatedAt:            time.Now(),
-		ExpiresAt:            expiresAt,
-	}
-
-	if err := database.DB.Create(order).Error; err != nil {
+	_, err = database.DB.RechargeOrder.Create().
+		SetUserID(userID).
+		SetOrderNo(orderNo).
+		SetPackageID(plan.ID).
+		SetPackageName(plan.Name).
+		SetAmountCents(plan.PriceCents).
+		SetBonusCents(0).
+		SetTotalCreditCents(plan.PriceCents).
+		SetStatus(models.RechargeOrderStatusPending).
+		SetScope("tenant").
+		SetTenantID(tenantID).
+		SetPlanSetID(planSetID).
+		SetPlanID(plan.ID).
+		SetStandardRateSnapshot(ps.Edges.StandardPlan.Rate).
+		SetStandardUnitSnapshot(ps.Edges.StandardPlan.Unit).
+		SetMinutesCredited(plan.GivesMinutes).
+		SetMinutesRemaining(0). // will be set on payment
+		SetRealCents(plan.PriceCents).
+		SetRealCentsRemaining(0). // not applicable for tenant orders
+		SetQrCodeURL(wechatURL).  // store original WeChat URL
+		SetExpiresAt(expiresAt).
+		Save(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("保存订单失败: %w", err)
 	}
 
@@ -337,7 +333,8 @@ func (s *RechargeService) CreateTenantOrder(userID, tenantID, planSetID string, 
 }
 
 // CreateTenantOrderJSAPI 创建租户套餐订单 (JSAPI)
-func (s *RechargeService) CreateTenantOrderJSAPI(userID, tenantID, planSetID string, plan *models.BillingPlan, openID, clientIP string) (*CreateOrderJSAPIResult, error) {
+func (s *RechargeService) CreateTenantOrderJSAPI(userID, tenantID, planSetID string, plan *ent.BillingPlan, openID, clientIP string) (*CreateOrderJSAPIResult, error) {
+	ctx := context.Background()
 	// Validate plan type
 	if plan.Type != "package" {
 		return nil, fmt.Errorf("计费方案类型错误")
@@ -348,9 +345,11 @@ func (s *RechargeService) CreateTenantOrderJSAPI(userID, tenantID, planSetID str
 	}
 
 	// Get the plan set's standard plan for rate snapshot
-	var planSet models.PlanSet
-	err := database.DB.Preload("StandardPlan").Where("id = ?", planSetID).First(&planSet).Error
-	if err != nil || planSet.StandardPlan == nil {
+	ps, err := database.DB.PlanSet.Query().
+		Where(planset.ID(planSetID)).
+		WithStandardPlan().
+		Only(ctx)
+	if err != nil || ps.Edges.StandardPlan == nil {
 		return nil, fmt.Errorf("计费方案集配置错误")
 	}
 
@@ -368,32 +367,29 @@ func (s *RechargeService) CreateTenantOrderJSAPI(userID, tenantID, planSetID str
 	payParams := s.generateJSAPIPayParams(prepayID)
 
 	// Create order in database
-	order := &models.RechargeOrder{
-		ID:                   uuid.New().String(),
-		UserID:               userID,
-		OrderNo:              orderNo,
-		PackageID:            plan.ID,
-		PackageName:          plan.Name,
-		AmountCents:          plan.PriceCents,
-		BonusCents:           0,
-		TotalCreditCents:     plan.PriceCents,
-		Status:               models.RechargeOrderStatusPending,
-		Scope:                "tenant",
-		TenantID:             &tenantID,
-		PlanSetID:            &planSetID,
-		PlanID:               &plan.ID,
-		StandardRateSnapshot: planSet.StandardPlan.Rate,
-		StandardUnitSnapshot: planSet.StandardPlan.Unit,
-		MinutesCredited:      plan.GivesMinutes,
-		MinutesRemaining:     0, // will be set on payment
-		RealCents:            plan.PriceCents,
-		RealCentsRemaining:   0,  // not applicable for tenant orders
-		QRCodeURL:            "", // JSAPI doesn't need QR code
-		CreatedAt:            time.Now(),
-		ExpiresAt:            expiresAt,
-	}
-
-	if err := database.DB.Create(order).Error; err != nil {
+	_, err = database.DB.RechargeOrder.Create().
+		SetUserID(userID).
+		SetOrderNo(orderNo).
+		SetPackageID(plan.ID).
+		SetPackageName(plan.Name).
+		SetAmountCents(plan.PriceCents).
+		SetBonusCents(0).
+		SetTotalCreditCents(plan.PriceCents).
+		SetStatus(models.RechargeOrderStatusPending).
+		SetScope("tenant").
+		SetTenantID(tenantID).
+		SetPlanSetID(planSetID).
+		SetPlanID(plan.ID).
+		SetStandardRateSnapshot(ps.Edges.StandardPlan.Rate).
+		SetStandardUnitSnapshot(ps.Edges.StandardPlan.Unit).
+		SetMinutesCredited(plan.GivesMinutes).
+		SetMinutesRemaining(0). // will be set on payment
+		SetRealCents(plan.PriceCents).
+		SetRealCentsRemaining(0). // not applicable for tenant orders
+		SetQrCodeURL("").         // JSAPI doesn't need QR code
+		SetExpiresAt(expiresAt).
+		Save(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("保存订单失败: %w", err)
 	}
 
@@ -605,45 +601,52 @@ func (s *RechargeService) createWechatPayOrder(orderNo, body string, totalFee in
 }
 
 // PollOrderStatus 轮询订单状态
-func (s *RechargeService) PollOrderStatus(orderNo string) (*models.RechargeOrder, error) {
-	var order models.RechargeOrder
-	if err := database.DB.Where("order_no = ?", orderNo).First(&order).Error; err != nil {
-		return nil, err
-	}
-	return &order, nil
+func (s *RechargeService) PollOrderStatus(orderNo string) (*ent.RechargeOrder, error) {
+	return database.DB.RechargeOrder.Query().Where(rechargeorder.OrderNo(orderNo)).Only(context.Background())
 }
 
 // ProcessPaymentCallback 处理微信支付回调
 func (s *RechargeService) ProcessPaymentCallback(notify *WechatPayNotify) error {
+	ctx := context.Background()
 	// 验证签名
 	if !s.verifyNotifySign(notify) {
 		return fmt.Errorf("签名验证失败")
 	}
 
 	// Atomically lock order row, check status, and mark paid to prevent double crediting
-	var order models.RechargeOrder
+	var order *ent.RechargeOrder
 	var alreadyProcessed bool
 
-	if err := database.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("order_no = ?", notify.OutTradeNo).First(&order).Error; err != nil {
+	if err := ent.WithTx(ctx, database.DB, func(tx *ent.Tx) error {
+		locked, err := tx.RechargeOrder.Query().
+			Where(rechargeorder.OrderNo(notify.OutTradeNo)).
+			ForUpdate().
+			Only(ctx)
+		if err != nil {
 			return fmt.Errorf("订单不存在: %w", err)
 		}
 
-		if order.Status != models.RechargeOrderStatusPending {
+		if locked.Status != models.RechargeOrderStatusPending {
 			alreadyProcessed = true
+			order = locked
 			return nil
 		}
 
-		if notify.TotalFee != order.AmountCents {
+		if notify.TotalFee != locked.AmountCents {
 			return fmt.Errorf("金额不匹配")
 		}
 
 		now := time.Now()
-		order.Status = models.RechargeOrderStatusPaid
-		order.WxTransactionID = notify.TransactionID
-		order.PaidAt = &now
-		return tx.Save(&order).Error
+		updated, err := locked.Update().
+			SetStatus(models.RechargeOrderStatusPaid).
+			SetWxTransactionID(notify.TransactionID).
+			SetPaidAt(now).
+			Save(ctx)
+		if err != nil {
+			return err
+		}
+		order = updated
+		return nil
 	}); err != nil {
 		return err
 	}
@@ -660,41 +663,38 @@ func (s *RechargeService) ProcessPaymentCallback(notify *WechatPayNotify) error 
 		}
 		tenantBalanceService := NewTenantBalanceService()
 
-		// Begin transaction for tenant balance update
-		tx := database.DB.Begin()
-		err := tenantBalanceService.AddMinutes(tx, order.UserID, *order.TenantID, order.MinutesCredited, order.ID)
-		if err != nil {
-			tx.Rollback()
-			log.Printf("Error adding tenant minutes: %v", err)
-			return fmt.Errorf("增加租户时间失败: %w", err)
-		}
+		if err := ent.WithTx(ctx, database.DB, func(tx *ent.Tx) error {
+			if err := tenantBalanceService.AddMinutes(tx, ctx, order.UserID, *order.TenantID, order.MinutesCredited, order.ID); err != nil {
+				log.Printf("Error adding tenant minutes: %v", err)
+				return fmt.Errorf("增加租户时间失败: %w", err)
+			}
 
-		// Set minutes_remaining on the order
-		if err := tx.Model(&order).Update("minutes_remaining", order.MinutesCredited).Error; err != nil {
-			tx.Rollback()
-			return fmt.Errorf("更新订单minutes_remaining失败: %w", err)
-		}
+			// Set minutes_remaining on the order
+			if _, err := tx.RechargeOrder.UpdateOneID(order.ID).
+				SetMinutesRemaining(order.MinutesCredited).
+				Save(ctx); err != nil {
+				return fmt.Errorf("更新订单minutes_remaining失败: %w", err)
+			}
 
-		// Create balance_log entry for tenant recharge so it appears in admin Balance History
-		balanceLog := models.BalanceLog{
-			ID:           uuid.New().String(),
-			UserID:       order.UserID,
-			Type:         models.BalanceLogTypeRecharge,
-			Scope:        "tenant",
-			TenantID:     order.TenantID,
-			AmountCents:  order.AmountCents,
-			DeltaMinutes: order.MinutesCredited,
-			OrderID:      &order.ID,
-			Remark:       fmt.Sprintf("租户充值%d分钟", order.MinutesCredited),
-			CreatedAt:    time.Now(),
-		}
-		if err := tx.Create(&balanceLog).Error; err != nil {
-			tx.Rollback()
-			return fmt.Errorf("创建余额日志失败: %w", err)
-		}
+			// Create balance_log entry for tenant recharge so it appears in admin Balance History
+			builder := tx.BalanceLog.Create().
+				SetUserID(order.UserID).
+				SetType(models.BalanceLogTypeRecharge).
+				SetScope("tenant").
+				SetAmountCents(order.AmountCents).
+				SetDeltaMinutes(order.MinutesCredited).
+				SetOrderID(order.ID).
+				SetRemark(fmt.Sprintf("租户充值%d分钟", order.MinutesCredited))
+			if order.TenantID != nil {
+				builder = builder.SetTenantID(*order.TenantID)
+			}
+			if _, err := builder.Save(ctx); err != nil {
+				return fmt.Errorf("创建余额日志失败: %w", err)
+			}
 
-		if err := tx.Commit().Error; err != nil {
-			return fmt.Errorf("提交事务失败: %w", err)
+			return nil
+		}); err != nil {
+			return err
 		}
 
 		// Push balance_update to client if there's an active session
@@ -713,19 +713,18 @@ func (s *RechargeService) ProcessPaymentCallback(notify *WechatPayNotify) error 
 		}
 
 		// Set real_cents and real_cents_remaining on the order
-		database.DB.Model(&order).Updates(map[string]interface{}{
-			"scope":                "global",
-			"real_cents":           order.AmountCents,
-			"real_cents_remaining": order.AmountCents,
-		})
+		database.DB.RechargeOrder.UpdateOneID(order.ID).
+			SetScope("global").
+			SetRealCents(order.AmountCents).
+			SetRealCentsRemaining(order.AmountCents).
+			Save(ctx)
 
 		// Push balance_update to client if there's an active session
 		s.PushBalanceUpdateToActiveDevices(order.UserID)
 	}
 
 	// 更新用户累计充值金额
-	database.DB.Model(&models.User{}).Where("id = ?", order.UserID).
-		UpdateColumn("total_recharge_amount", database.DB.Raw("total_recharge_amount + ?", order.AmountCents))
+	database.DB.User.UpdateOneID(order.UserID).AddTotalRechargeAmount(order.AmountCents).Save(ctx)
 
 	return nil
 }
@@ -797,106 +796,159 @@ func (s *RechargeService) verifyNotifySign(notify *WechatPayNotify) bool {
 
 // CancelExpiredOrders 取消过期订单
 func (s *RechargeService) CancelExpiredOrders() error {
-	return database.DB.Model(&models.RechargeOrder{}).
-		Where("status = ? AND expires_at < ?", models.RechargeOrderStatusPending, time.Now()).
-		Update("status", models.RechargeOrderStatusCancelled).Error
+	_, err := database.DB.RechargeOrder.Update().
+		Where(rechargeorder.Status(models.RechargeOrderStatusPending), rechargeorder.ExpiresAtLT(time.Now())).
+		SetStatus(models.RechargeOrderStatusCancelled).
+		Save(context.Background())
+	return err
 }
 
 // GetUserOrders 获取用户订单列表
-func (s *RechargeService) GetUserOrders(userID string, page, pageSize int) ([]models.RechargeOrder, int64, error) {
-	var orders []models.RechargeOrder
-	var total int64
+func (s *RechargeService) GetUserOrders(userID string, page, pageSize int) ([]*ent.RechargeOrder, int64, error) {
+	ctx := context.Background()
+	query := database.DB.RechargeOrder.Query().Where(rechargeorder.UserID(userID))
 
-	query := database.DB.Model(&models.RechargeOrder{}).Where("user_id = ?", userID)
-
-	if err := query.Count(&total).Error; err != nil {
+	total, err := query.Clone().Count(ctx)
+	if err != nil {
 		return nil, 0, err
 	}
 
 	offset := (page - 1) * pageSize
-	if err := query.Order("created_at DESC").Offset(offset).Limit(pageSize).Find(&orders).Error; err != nil {
+	orders, err := query.Order(ent.Desc(rechargeorder.FieldCreatedAt)).Offset(offset).Limit(pageSize).All(ctx)
+	if err != nil {
 		return nil, 0, err
 	}
 
-	return orders, total, nil
+	return orders, int64(total), nil
 }
 
 // --- 管理端方法 ---
 
 // GetAllOrders 获取所有订单（管理端）
-func (s *RechargeService) GetAllOrders(page, pageSize int, status *int) ([]models.RechargeOrder, int64, error) {
-	var orders []models.RechargeOrder
-	var total int64
-
-	query := database.DB.Model(&models.RechargeOrder{})
+func (s *RechargeService) GetAllOrders(page, pageSize int, status *int) ([]*ent.RechargeOrder, int64, error) {
+	ctx := context.Background()
+	query := database.DB.RechargeOrder.Query()
 	if status != nil {
-		query = query.Where("status = ?", *status)
+		query = query.Where(rechargeorder.Status(*status))
 	}
 
-	if err := query.Count(&total).Error; err != nil {
+	total, err := query.Clone().Count(ctx)
+	if err != nil {
 		return nil, 0, err
 	}
 
 	offset := (page - 1) * pageSize
-	if err := query.Order("created_at DESC").Offset(offset).Limit(pageSize).Find(&orders).Error; err != nil {
+	orders, err := query.Order(ent.Desc(rechargeorder.FieldCreatedAt)).Offset(offset).Limit(pageSize).All(ctx)
+	if err != nil {
 		return nil, 0, err
 	}
 
-	return orders, total, nil
+	return orders, int64(total), nil
+}
+
+// parseFilterDate parses an admin-UI date filter ("YYYY-MM-DD" or RFC3339).
+// Returns ok=false if the string doesn't parse, so callers can skip the filter.
+func parseFilterDate(s string) (time.Time, bool) {
+	if s == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse("2006-01-02", s); err == nil {
+		return t, true
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
 }
 
 // GetAllOrdersV2 获取所有订单（管理端，支持更多过滤条件）
 func (s *RechargeService) GetAllOrdersV2(page, limit int, search, userID string, status *int, dateFrom, dateTo string) ([]models.RechargeOrderWithUser, int64, error) {
-	var orders []models.RechargeOrderWithUser
-	var total int64
-
-	query := database.DB.Table("recharge_orders").
-		Select("recharge_orders.*, users.nickname as user_nickname, users.avatar_url as user_avatar_url, users.status as user_status").
-		Joins("LEFT JOIN users ON users.id = recharge_orders.user_id")
+	ctx := context.Background()
+	query := database.DB.RechargeOrder.Query()
 
 	if status != nil {
-		query = query.Where("recharge_orders.status = ?", *status)
+		query = query.Where(rechargeorder.Status(*status))
 	}
-
 	if userID != "" {
-		query = query.Where("recharge_orders.user_id = ?", userID)
+		query = query.Where(rechargeorder.UserID(userID))
 	}
-
 	if search != "" {
-		query = query.Where("recharge_orders.order_no LIKE ? OR recharge_orders.package_name LIKE ? OR users.nickname LIKE ?", "%"+search+"%", "%"+search+"%", "%"+search+"%")
+		matchingUserIDs, _ := database.DB.User.Query().
+			Where(user.NicknameContains(search)).
+			IDs(ctx)
+		preds := []predicate.RechargeOrder{
+			rechargeorder.OrderNoContains(search),
+			rechargeorder.PackageNameContains(search),
+		}
+		if len(matchingUserIDs) > 0 {
+			preds = append(preds, rechargeorder.UserIDIn(matchingUserIDs...))
+		}
+		query = query.Where(rechargeorder.Or(preds...))
+	}
+	if t, ok := parseFilterDate(dateFrom); ok {
+		query = query.Where(rechargeorder.CreatedAtGTE(t))
+	}
+	if t, ok := parseFilterDate(dateTo); ok {
+		query = query.Where(rechargeorder.CreatedAtLTE(t))
 	}
 
-	if dateFrom != "" {
-		query = query.Where("recharge_orders.created_at >= ?", dateFrom)
-	}
-
-	if dateTo != "" {
-		query = query.Where("recharge_orders.created_at <= ?", dateTo)
-	}
-
-	if err := query.Count(&total).Error; err != nil {
+	total, err := query.Clone().Count(ctx)
+	if err != nil {
 		return nil, 0, err
 	}
 
 	offset := (page - 1) * limit
-	if err := query.Order("recharge_orders.created_at DESC").Offset(offset).Limit(limit).Scan(&orders).Error; err != nil {
+	orders, err := query.Order(ent.Desc(rechargeorder.FieldCreatedAt)).Offset(offset).Limit(limit).All(ctx)
+	if err != nil {
 		return nil, 0, err
 	}
 
-	return orders, total, nil
+	return s.attachUserInfo(ctx, orders), int64(total), nil
+}
+
+// attachUserInfo batch-fetches the Users referenced by a page of orders and
+// merges their nickname/avatar/status in, replacing the raw-SQL LEFT JOIN
+// the old GORM version used (RechargeOrder has no ent edge to User).
+func (s *RechargeService) attachUserInfo(ctx context.Context, orders []*ent.RechargeOrder) []models.RechargeOrderWithUser {
+	userIDs := make([]string, 0, len(orders))
+	seen := make(map[string]bool, len(orders))
+	for _, o := range orders {
+		if !seen[o.UserID] {
+			seen[o.UserID] = true
+			userIDs = append(userIDs, o.UserID)
+		}
+	}
+
+	users, _ := database.DB.User.Query().Where(user.IDIn(userIDs...)).All(ctx)
+	byID := make(map[string]*ent.User, len(users))
+	for _, u := range users {
+		byID[u.ID] = u
+	}
+
+	result := make([]models.RechargeOrderWithUser, len(orders))
+	for i, o := range orders {
+		result[i] = models.RechargeOrderWithUser{RechargeOrder: o}
+		if u, ok := byID[o.UserID]; ok {
+			result[i].UserNickname = u.Nickname
+			result[i].UserAvatarURL = u.AvatarURL
+			result[i].UserStatus = u.Status
+		}
+	}
+	return result
 }
 
 // GetOrderByID 根据ID获取订单
 func (s *RechargeService) GetOrderByID(id string) (*models.RechargeOrderWithUser, error) {
-	var order models.RechargeOrderWithUser
-	if err := database.DB.Table("recharge_orders").
-		Select("recharge_orders.*, users.nickname as user_nickname, users.avatar_url as user_avatar_url, users.status as user_status").
-		Joins("LEFT JOIN users ON users.id = recharge_orders.user_id").
-		Where("recharge_orders.id = ? OR recharge_orders.order_no = ?", id, id).
-		Scan(&order).Error; err != nil {
+	ctx := context.Background()
+	order, err := database.DB.RechargeOrder.Query().
+		Where(rechargeorder.Or(rechargeorder.ID(id), rechargeorder.OrderNo(id))).
+		Only(ctx)
+	if err != nil {
 		return nil, err
 	}
-	return &order, nil
+
+	result := s.attachUserInfo(ctx, []*ent.RechargeOrder{order})
+	return &result[0], nil
 }
 
 // PushBalanceUpdateToActiveDevices pushes balance_correction to all devices with active sessions for a user
@@ -905,8 +957,8 @@ func (s *RechargeService) PushBalanceUpdateToActiveDevices(userID string) {
 	devices := deviceStateService.GetDevicesByUser(userID)
 
 	// Get user's current balance
-	var user models.User
-	if err := database.DB.Where("id = ?", userID).First(&user).Error; err != nil {
+	u, err := database.DB.User.Get(context.Background(), userID)
+	if err != nil {
 		log.Printf("Failed to get user balance for push: %v", err)
 		return
 	}
@@ -941,9 +993,9 @@ func (s *RechargeService) PushBalanceUpdateToActiveDevices(userID string) {
 			deviceStateService.SendMessage(device.HostID, device.MachineCode, "device_state_change", map[string]interface{}{
 				"event":                  "balance_correction",
 				"state":                  "logged_in",
-				"balance_cents":          user.BalanceCents + user.BonusBalanceCents,
+				"balance_cents":          u.BalanceCents + u.BonusBalanceCents,
 				"tenant_balance_minutes": fallbackTenantMinutes,
-				"global_balance_cents":   user.BalanceCents + user.BonusBalanceCents,
+				"global_balance_cents":   u.BalanceCents + u.BonusBalanceCents,
 				"other_session_count":    totalActive - 1,
 				"server_ts":              time.Now().Unix(),
 			})

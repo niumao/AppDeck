@@ -1,13 +1,14 @@
 package services
 
 import (
-	"appdeck/database"
-	"appdeck/models"
+	"context"
 	"errors"
 
-	"github.com/google/uuid"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
+	"appdeck/database"
+	"appdeck/ent"
+	"appdeck/ent/rechargeorder"
+	"appdeck/ent/usertenantbalance"
+	"appdeck/models"
 )
 
 type TenantBalanceService struct{}
@@ -17,71 +18,59 @@ func NewTenantBalanceService() *TenantBalanceService {
 }
 
 // GetOrCreateBalance gets or creates a user tenant balance record
-func (s *TenantBalanceService) GetOrCreateBalance(userID, tenantID string) (*models.UserTenantBalance, error) {
-	var balance models.UserTenantBalance
-	err := database.DB.Where("user_id = ? AND tenant_id = ?", userID, tenantID).First(&balance).Error
+func (s *TenantBalanceService) GetOrCreateBalance(userID, tenantID string) (*ent.UserTenantBalance, error) {
+	ctx := context.Background()
+	balance, err := database.DB.UserTenantBalance.Query().
+		Where(usertenantbalance.UserID(userID), usertenantbalance.TenantID(tenantID)).
+		Only(ctx)
 
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			// Create new balance record
-			balance = models.UserTenantBalance{
-				ID:             uuid.New().String(),
-				UserID:         userID,
-				TenantID:       tenantID,
-				BalanceMinutes: 0,
-			}
-			if err := database.DB.Create(&balance).Error; err != nil {
-				return nil, err
-			}
-			return &balance, nil
+		if ent.IsNotFound(err) {
+			return database.DB.UserTenantBalance.Create().
+				SetUserID(userID).
+				SetTenantID(tenantID).
+				SetBalanceMinutes(0).
+				Save(ctx)
 		}
 		return nil, err
 	}
 
-	return &balance, nil
+	return balance, nil
 }
 
 // AddMinutes adds minutes to user tenant balance (within transaction)
-func (s *TenantBalanceService) AddMinutes(tx *gorm.DB, userID, tenantID string, minutes int, orderID string) error {
+func (s *TenantBalanceService) AddMinutes(tx *ent.Tx, ctx context.Context, userID, tenantID string, minutes int, orderID string) error {
 	// Lock and get or create balance
-	var balance models.UserTenantBalance
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("user_id = ? AND tenant_id = ?", userID, tenantID).
-		First(&balance).Error
+	balance, err := tx.UserTenantBalance.Query().
+		Where(usertenantbalance.UserID(userID), usertenantbalance.TenantID(tenantID)).
+		ForUpdate().
+		Only(ctx)
 
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			// Create new balance record
-			balance = models.UserTenantBalance{
-				ID:             uuid.New().String(),
-				UserID:         userID,
-				TenantID:       tenantID,
-				BalanceMinutes: minutes,
-			}
-			if err := tx.Create(&balance).Error; err != nil {
-				return err
-			}
-		} else {
+		if ent.IsNotFound(err) {
+			_, err := tx.UserTenantBalance.Create().
+				SetUserID(userID).
+				SetTenantID(tenantID).
+				SetBalanceMinutes(minutes).
+				Save(ctx)
 			return err
 		}
-	} else {
-		// Update existing balance
-		newBalance := balance.BalanceMinutes + minutes
-		if err := tx.Model(&balance).Update("balance_minutes", newBalance).Error; err != nil {
-			return err
-		}
+		return err
 	}
 
-	return nil
+	// Update existing balance
+	_, err = balance.Update().SetBalanceMinutes(balance.BalanceMinutes + minutes).Save(ctx)
+	return err
 }
 
 // DeductMinute deducts 1 minute from user tenant balance and updates FIFO order tracking (within transaction)
-func (s *TenantBalanceService) DeductMinute(tx *gorm.DB, userID, tenantID string) error {
+func (s *TenantBalanceService) DeductMinute(tx *ent.Tx, ctx context.Context, userID, tenantID string) error {
 	// Lock balance row
-	var balance models.UserTenantBalance
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("user_id = ? AND tenant_id = ?", userID, tenantID).
-		First(&balance).Error; err != nil {
+	balance, err := tx.UserTenantBalance.Query().
+		Where(usertenantbalance.UserID(userID), usertenantbalance.TenantID(tenantID)).
+		ForUpdate().
+		Only(ctx)
+	if err != nil {
 		return err
 	}
 
@@ -91,39 +80,43 @@ func (s *TenantBalanceService) DeductMinute(tx *gorm.DB, userID, tenantID string
 	}
 
 	// Deduct from balance
-	newBalance := balance.BalanceMinutes - 1
-	if err := tx.Model(&balance).Update("balance_minutes", newBalance).Error; err != nil {
+	if _, err := balance.Update().SetBalanceMinutes(balance.BalanceMinutes - 1).Save(ctx); err != nil {
 		return err
 	}
 
 	// FIFO: find oldest tenant order with minutes_remaining > 0 and decrement
-	var order models.RechargeOrder
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("scope = ? AND tenant_id = ? AND user_id = ? AND status = ? AND minutes_remaining > 0", "tenant", tenantID, userID, models.RechargeOrderStatusPaid).
-		Order("created_at ASC").
-		First(&order).Error; err != nil {
+	order, err := tx.RechargeOrder.Query().
+		Where(
+			rechargeorder.Scope("tenant"),
+			rechargeorder.TenantID(tenantID),
+			rechargeorder.UserID(userID),
+			rechargeorder.Status(models.RechargeOrderStatusPaid),
+			rechargeorder.MinutesRemainingGT(0),
+		).
+		Order(ent.Asc(rechargeorder.FieldCreatedAt)).
+		ForUpdate().
+		First(ctx)
+	if err != nil {
 		// If no order found, it's okay - balance may have been admin-adjusted
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if ent.IsNotFound(err) {
 			return nil
 		}
 		return err
 	}
 
 	// Decrement minutes_remaining on this order
-	if err := tx.Model(&order).Update("minutes_remaining", order.MinutesRemaining-1).Error; err != nil {
-		return err
-	}
-
-	return nil
+	_, err = order.Update().SetMinutesRemaining(order.MinutesRemaining - 1).Save(ctx)
+	return err
 }
 
 // GetBalance returns the current balance in minutes for a user-tenant pair
 func (s *TenantBalanceService) GetBalance(userID, tenantID string) (int, error) {
-	var balance models.UserTenantBalance
-	err := database.DB.Where("user_id = ? AND tenant_id = ?", userID, tenantID).First(&balance).Error
+	balance, err := database.DB.UserTenantBalance.Query().
+		Where(usertenantbalance.UserID(userID), usertenantbalance.TenantID(tenantID)).
+		Only(context.Background())
 
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if ent.IsNotFound(err) {
 			return 0, nil
 		}
 		return 0, err
@@ -133,13 +126,14 @@ func (s *TenantBalanceService) GetBalance(userID, tenantID string) (int, error) 
 }
 
 // RemoveMinutes removes minutes from balance (for refunds, within transaction)
-func (s *TenantBalanceService) RemoveMinutes(tx *gorm.DB, userID, tenantID string, minutes int) error {
+func (s *TenantBalanceService) RemoveMinutes(tx *ent.Tx, ctx context.Context, userID, tenantID string, minutes int) error {
 	// Lock balance row
-	var balance models.UserTenantBalance
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("user_id = ? AND tenant_id = ?", userID, tenantID).
-		First(&balance).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	balance, err := tx.UserTenantBalance.Query().
+		Where(usertenantbalance.UserID(userID), usertenantbalance.TenantID(tenantID)).
+		ForUpdate().
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
 			// No balance to remove from, that's okay
 			return nil
 		}
@@ -152,9 +146,6 @@ func (s *TenantBalanceService) RemoveMinutes(tx *gorm.DB, userID, tenantID strin
 		newBalance = 0
 	}
 
-	if err := tx.Model(&balance).Update("balance_minutes", newBalance).Error; err != nil {
-		return err
-	}
-
-	return nil
+	_, err = balance.Update().SetBalanceMinutes(newBalance).Save(ctx)
+	return err
 }

@@ -37,5 +37,3 @@ func (h *VersionHandler) GetVersion(c *gin.Context) {
 		"data":    version,
 	})
 }
-
-

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -9,13 +10,15 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"time"
 
 	"appdeck/database"
-	"appdeck/models"
+	"appdeck/ent"
+	"appdeck/ent/registereddevice"
+	"appdeck/ent/screensavervideo"
+	"appdeck/ent/setting"
+	"appdeck/ent/tenantscreensaver"
 
 	"github.com/google/uuid"
-	"gorm.io/gorm"
 )
 
 type ScreensaverService struct{}
@@ -38,22 +41,22 @@ func GetScreensaverService() *ScreensaverService {
 // InitializeDefaults ensures default screensaver settings exist in database
 func (s *ScreensaverService) InitializeDefaults() error {
 	// Check and create default enabled setting
-	setting, err := s.GetSetting("screensaver_enabled")
+	st, err := s.GetSetting("screensaver_enabled")
 	if err != nil {
 		return err
 	}
-	if setting == nil {
+	if st == nil {
 		if err := s.SetSetting("screensaver_enabled", "false"); err != nil {
 			return err
 		}
 	}
 
 	// Check and create default timeout setting
-	setting, err = s.GetSetting("screensaver_timeout")
+	st, err = s.GetSetting("screensaver_timeout")
 	if err != nil {
 		return err
 	}
-	if setting == nil {
+	if st == nil {
 		if err := s.SetSetting("screensaver_timeout", "5"); err != nil {
 			return err
 		}
@@ -63,49 +66,42 @@ func (s *ScreensaverService) InitializeDefaults() error {
 }
 
 // GetSetting retrieves a setting by key
-func (s *ScreensaverService) GetSetting(key string) (*models.Setting, error) {
-	var setting models.Setting
-	err := database.DB.Where("`key` = ?", key).First(&setting).Error
+func (s *ScreensaverService) GetSetting(key string) (*ent.Setting, error) {
+	st, err := database.DB.Setting.Query().Where(setting.Key(key)).Only(context.Background())
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if ent.IsNotFound(err) {
 			return nil, nil // Return nil for not found (not an error)
 		}
 		return nil, err
 	}
-	return &setting, nil
+	return st, nil
 }
 
 // SetSetting creates or updates a setting
 func (s *ScreensaverService) SetSetting(key, value string) error {
-	var setting models.Setting
-	err := database.DB.Where("`key` = ?", key).First(&setting).Error
+	ctx := context.Background()
+	st, err := database.DB.Setting.Query().Where(setting.Key(key)).Only(ctx)
 
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			// Create new setting
-			setting = models.Setting{
-				ID:    uuid.New().String(),
-				Key:   key,
-				Value: value,
-			}
-			return database.DB.Create(&setting).Error
+		if ent.IsNotFound(err) {
+			_, err := database.DB.Setting.Create().SetKey(key).SetValue(value).Save(ctx)
+			return err
 		}
 		return err
 	}
 
-	// Update existing setting
-	setting.Value = value
-	return database.DB.Save(&setting).Error
+	_, err = st.Update().SetValue(value).Save(ctx)
+	return err
 }
 
 // GetEnabled retrieves the screensaver enabled status (default: false)
 func (s *ScreensaverService) GetEnabled() bool {
-	setting, err := s.GetSetting("screensaver_enabled")
-	if err != nil || setting == nil {
+	st, err := s.GetSetting("screensaver_enabled")
+	if err != nil || st == nil {
 		return false // Default: disabled
 	}
 
-	return setting.Value == "true" || setting.Value == "1"
+	return st.Value == "true" || st.Value == "1"
 }
 
 // SetEnabled sets the screensaver enabled status
@@ -119,12 +115,12 @@ func (s *ScreensaverService) SetEnabled(enabled bool) error {
 
 // GetTimeout retrieves the screensaver timeout in minutes (default: 5)
 func (s *ScreensaverService) GetTimeout() int {
-	setting, err := s.GetSetting("screensaver_timeout")
-	if err != nil || setting == nil {
+	st, err := s.GetSetting("screensaver_timeout")
+	if err != nil || st == nil {
 		return 5 // Default: 5 minutes
 	}
 
-	timeout, err := strconv.Atoi(setting.Value)
+	timeout, err := strconv.Atoi(st.Value)
 	if err != nil || timeout < 1 || timeout > 60 {
 		return 5 // Fallback to default if invalid
 	}
@@ -142,14 +138,14 @@ func (s *ScreensaverService) SetTimeout(timeout int) error {
 
 // GetVideoHash retrieves the SHA256 hash of the current screensaver video
 func (s *ScreensaverService) GetVideoHash() (string, error) {
-	setting, err := s.GetSetting("screensaver_video_hash")
+	st, err := s.GetSetting("screensaver_video_hash")
 	if err != nil {
 		return "", err
 	}
-	if setting == nil {
+	if st == nil {
 		return "", nil // No video uploaded yet
 	}
-	return setting.Value, nil
+	return st.Value, nil
 }
 
 // SetVideoHash stores the SHA256 hash of the screensaver video
@@ -210,11 +206,11 @@ func (s *ScreensaverService) SaveVideo(uploadDir string, fileData io.Reader, con
 
 // GetVideoContentType retrieves the content type of the uploaded video
 func (s *ScreensaverService) GetVideoContentType() string {
-	setting, err := s.GetSetting("screensaver_video_type")
-	if err != nil || setting == nil {
+	st, err := s.GetSetting("screensaver_video_type")
+	if err != nil || st == nil {
 		return "video/mp4" // Default
 	}
-	return setting.Value
+	return st.Value
 }
 
 // GetVideoPath returns the path to the screensaver video file
@@ -245,7 +241,7 @@ func (s *ScreensaverService) HasVideo(uploadDir string) bool {
 }
 
 // SaveVideoToLibrary saves an uploaded video to the library and returns the model
-func (s *ScreensaverService) SaveVideoToLibrary(iconsDir string, fileData io.Reader, originalName, contentType string) (*models.ScreensaverVideo, error) {
+func (s *ScreensaverService) SaveVideoToLibrary(iconsDir string, fileData io.Reader, originalName, contentType string) (*ent.ScreensaverVideo, error) {
 	// Determine file extension from content type
 	ext := ".mp4"
 	if contentType == "video/x-matroska" {
@@ -280,22 +276,18 @@ func (s *ScreensaverService) SaveVideoToLibrary(iconsDir string, fileData io.Rea
 		return nil, err
 	}
 
-	// Get hash as hex string
 	hashBytes := hash.Sum(nil)
 	hashString := hex.EncodeToString(hashBytes)
 
-	// Create ScreensaverVideo record
-	video := &models.ScreensaverVideo{
-		ID:           videoID,
-		Filename:     filename,
-		OriginalName: originalName,
-		ContentType:  contentType,
-		Size:         written,
-		Hash:         hashString,
-		CreatedAt:    time.Now(),
-	}
-
-	if err := database.DB.Create(video).Error; err != nil {
+	video, err := database.DB.ScreensaverVideo.Create().
+		SetID(videoID).
+		SetFilename(filename).
+		SetOriginalName(originalName).
+		SetContentType(contentType).
+		SetSize(written).
+		SetHash(hashString).
+		Save(context.Background())
+	if err != nil {
 		os.Remove(videoPath) // Cleanup on failure
 		return nil, err
 	}
@@ -304,27 +296,24 @@ func (s *ScreensaverService) SaveVideoToLibrary(iconsDir string, fileData io.Rea
 }
 
 // ListVideos returns all screensaver videos ordered by creation date
-func (s *ScreensaverService) ListVideos() ([]models.ScreensaverVideo, error) {
-	var videos []models.ScreensaverVideo
-	err := database.DB.Order("created_at DESC").Find(&videos).Error
-	return videos, err
+func (s *ScreensaverService) ListVideos() ([]*ent.ScreensaverVideo, error) {
+	return database.DB.ScreensaverVideo.Query().
+		Order(ent.Desc(screensavervideo.FieldCreatedAt)).
+		All(context.Background())
 }
 
 // GetVideoByID retrieves a video by ID
-func (s *ScreensaverService) GetVideoByID(id string) (*models.ScreensaverVideo, error) {
-	var video models.ScreensaverVideo
-	err := database.DB.Where("id = ?", id).First(&video).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
+func (s *ScreensaverService) GetVideoByID(id string) (*ent.ScreensaverVideo, error) {
+	video, err := database.DB.ScreensaverVideo.Get(context.Background(), id)
+	if ent.IsNotFound(err) {
+		return nil, nil
 	}
-	return &video, nil
+	return video, err
 }
 
 // DeleteVideo deletes a video from the library
 func (s *ScreensaverService) DeleteVideo(id string, iconsDir string) error {
+	ctx := context.Background()
 	// Check if video is the global default
 	defaultID, err := s.GetDefaultVideoID()
 	if err != nil {
@@ -335,8 +324,8 @@ func (s *ScreensaverService) DeleteVideo(id string, iconsDir string) error {
 	}
 
 	// Check if any TenantScreensaver references this video
-	var count int64
-	if err := database.DB.Model(&models.TenantScreensaver{}).Where("video_id = ?", id).Count(&count).Error; err != nil {
+	count, err := database.DB.TenantScreensaver.Query().Where(tenantscreensaver.VideoID(id)).Count(ctx)
+	if err != nil {
 		return err
 	}
 	if count > 0 {
@@ -359,24 +348,24 @@ func (s *ScreensaverService) DeleteVideo(id string, iconsDir string) error {
 	}
 
 	// Delete DB record
-	return database.DB.Delete(&models.ScreensaverVideo{}, "id = ?", id).Error
+	return database.DB.ScreensaverVideo.DeleteOneID(id).Exec(ctx)
 }
 
 // GetVideoFilePath returns the full path to a video file
-func (s *ScreensaverService) GetVideoFilePath(video *models.ScreensaverVideo, iconsDir string) string {
+func (s *ScreensaverService) GetVideoFilePath(video *ent.ScreensaverVideo, iconsDir string) string {
 	return filepath.Join(iconsDir, "screensaver", video.Filename)
 }
 
 // GetDefaultVideoID returns the ID of the global default video
 func (s *ScreensaverService) GetDefaultVideoID() (string, error) {
-	setting, err := s.GetSetting("screensaver_default_video_id")
+	st, err := s.GetSetting("screensaver_default_video_id")
 	if err != nil {
 		return "", err
 	}
-	if setting == nil {
+	if st == nil {
 		return "", nil
 	}
-	return setting.Value, nil
+	return st.Value, nil
 }
 
 // SetDefaultVideoID sets the global default video
@@ -394,27 +383,33 @@ func (s *ScreensaverService) SetDefaultVideoID(videoID string) error {
 }
 
 // ListTenantScreensavers returns all tenant screensaver configs
-func (s *ScreensaverService) ListTenantScreensavers() ([]models.TenantScreensaver, error) {
-	var configs []models.TenantScreensaver
-	err := database.DB.Preload("Tenant").Preload("Video").Order("created_at DESC").Find(&configs).Error
-	return configs, err
+func (s *ScreensaverService) ListTenantScreensavers() ([]*ent.TenantScreensaver, error) {
+	return database.DB.TenantScreensaver.Query().
+		WithTenant().
+		WithVideo().
+		Order(ent.Desc(tenantscreensaver.FieldCreatedAt)).
+		All(context.Background())
 }
 
 // GetTenantScreensaver retrieves a tenant's screensaver config
-func (s *ScreensaverService) GetTenantScreensaver(tenantID string) (*models.TenantScreensaver, error) {
-	var config models.TenantScreensaver
-	err := database.DB.Where("tenant_id = ?", tenantID).Preload("Tenant").Preload("Video").First(&config).Error
+func (s *ScreensaverService) GetTenantScreensaver(tenantID string) (*ent.TenantScreensaver, error) {
+	cfg, err := database.DB.TenantScreensaver.Query().
+		Where(tenantscreensaver.TenantID(tenantID)).
+		WithTenant().
+		WithVideo().
+		Only(context.Background())
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if ent.IsNotFound(err) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	return &config, nil
+	return cfg, nil
 }
 
 // SetTenantScreensaver creates or updates a tenant screensaver config
 func (s *ScreensaverService) SetTenantScreensaver(tenantID, videoID, startDate, endDate, startTime, endTime string) error {
+	ctx := context.Background()
 	// Verify video exists
 	video, err := s.GetVideoByID(videoID)
 	if err != nil {
@@ -425,39 +420,39 @@ func (s *ScreensaverService) SetTenantScreensaver(tenantID, videoID, startDate, 
 	}
 
 	// Try to find existing config
-	existing, err := s.GetTenantScreensaver(tenantID)
-	if err != nil {
+	existing, err := database.DB.TenantScreensaver.Query().Where(tenantscreensaver.TenantID(tenantID)).Only(ctx)
+	if err == nil {
+		_, err := existing.Update().
+			SetVideoID(videoID).
+			SetStartDate(startDate).
+			SetEndDate(endDate).
+			SetStartTime(startTime).
+			SetEndTime(endTime).
+			Save(ctx)
+		return err
+	}
+	if !ent.IsNotFound(err) {
 		return err
 	}
 
-	if existing != nil {
-		// Update existing
-		existing.VideoID = videoID
-		existing.StartDate = startDate
-		existing.EndDate = endDate
-		existing.StartTime = startTime
-		existing.EndTime = endTime
-		return database.DB.Save(existing).Error
-	}
-
 	// Create new
-	config := &models.TenantScreensaver{
-		ID:        uuid.New().String(),
-		TenantID:  tenantID,
-		VideoID:   videoID,
-		StartDate: startDate,
-		EndDate:   endDate,
-		StartTime: startTime,
-		EndTime:   endTime,
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
-	}
-	return database.DB.Create(config).Error
+	_, err = database.DB.TenantScreensaver.Create().
+		SetTenantID(tenantID).
+		SetVideoID(videoID).
+		SetStartDate(startDate).
+		SetEndDate(endDate).
+		SetStartTime(startTime).
+		SetEndTime(endTime).
+		Save(ctx)
+	return err
 }
 
 // DeleteTenantScreensaver deletes a tenant screensaver config
 func (s *ScreensaverService) DeleteTenantScreensaver(tenantID string) error {
-	return database.DB.Where("tenant_id = ?", tenantID).Delete(&models.TenantScreensaver{}).Error
+	_, err := database.DB.TenantScreensaver.Delete().
+		Where(tenantscreensaver.TenantID(tenantID)).
+		Exec(context.Background())
+	return err
 }
 
 // GetClientScreensaverConfig builds the screensaver config for a specific client
@@ -484,15 +479,16 @@ func (s *ScreensaverService) GetClientScreensaverConfig(machineCode string) map[
 	result["video_hash"] = defaultVideoHash // backward compat
 
 	// Look up device and tenant
-	var device models.RegisteredDevice
-	err := database.DB.Where("machine_code = ? AND status = 'approved'", machineCode).First(&device).Error
+	device, err := database.DB.RegisteredDevice.Query().
+		Where(registereddevice.MachineCode(machineCode), registereddevice.Status("approved")).
+		Only(context.Background())
 	if err == nil && device.TenantID != nil {
 		// Get tenant screensaver config
 		tenantConfig, _ := s.GetTenantScreensaver(*device.TenantID)
 		if tenantConfig != nil {
 			result["tenant_video_id"] = tenantConfig.VideoID
-			if tenantConfig.Video != nil {
-				result["tenant_video_hash"] = tenantConfig.Video.Hash
+			if tenantConfig.Edges.Video != nil {
+				result["tenant_video_hash"] = tenantConfig.Edges.Video.Hash
 			}
 			result["start_date"] = tenantConfig.StartDate
 			result["end_date"] = tenantConfig.EndDate

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"appdeck/models"
+	"appdeck/ent"
 	"appdeck/services"
 
 	"github.com/gin-gonic/gin"
@@ -40,17 +40,17 @@ func (h *MoonlightHostsHandler) GetAll(c *gin.Context) {
 	result := make([]gin.H, len(hosts))
 	for i, host := range hosts {
 		result[i] = gin.H{
-			"id":                   host.ID,
-			"host":                 host.Host,
-			"port":                 host.Port,
-			"enabled":              host.Enabled,
-			"paired":               host.Paired,
-			"sunshine_user":        host.SunshineUser,
-			"has_sunshine_pass":    host.SunshinePass != "",
+			"id":                    host.ID,
+			"host":                  host.Host,
+			"port":                  host.Port,
+			"enabled":               host.Enabled,
+			"paired":                host.Paired,
+			"sunshine_user":         host.SunshineUser,
+			"has_sunshine_pass":     host.SunshinePass != "",
 			"occupied_by_device_id": host.OccupiedByDeviceID,
-			"occupied_at":          host.OccupiedAt,
-			"created_at":           host.CreatedAt,
-			"updated_at":           host.UpdatedAt,
+			"occupied_at":           host.OccupiedAt,
+			"created_at":            host.CreatedAt,
+			"updated_at":            host.UpdatedAt,
 		}
 	}
 
@@ -331,7 +331,7 @@ func (h *MoonlightHostsHandler) TriggerPair(c *gin.Context) {
 }
 
 // triggerPairForHost broadcasts a pair_request to ALL connected clients
-func (h *MoonlightHostsHandler) triggerPairForHost(host *models.MoonlightHost) {
+func (h *MoonlightHostsHandler) triggerPairForHost(host *ent.MoonlightHost) {
 	sunshinePort := 47990
 
 	sent := h.deviceStateService.SendToAllDevices("pair_request", map[string]interface{}{

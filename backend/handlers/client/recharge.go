@@ -12,8 +12,8 @@ import (
 
 	"appdeck/config"
 	"appdeck/database"
+	"appdeck/ent/registereddevice"
 	"appdeck/middleware"
-	"appdeck/models"
 	"appdeck/services"
 
 	"github.com/gin-gonic/gin"
@@ -147,15 +147,17 @@ func (h *RechargeHandler) CreateOrderJSAPI(c *gin.Context) {
 
 	// 如果有 machine_code，尝试作为租户套餐订单处理
 	if req.MachineCode != "" {
-		var device models.RegisteredDevice
-		if err := database.DB.First(&device, "machine_code = ?", req.MachineCode).Error; err == nil && device.TenantID != nil {
+		device, err := database.DB.RegisteredDevice.Query().
+			Where(registereddevice.MachineCode(req.MachineCode)).
+			Only(c.Request.Context())
+		if err == nil && device.TenantID != nil {
 			// 解析计费方案集
 			planSet, err := h.planSetService.ResolvePlanSetForTenant(*device.TenantID)
 			if err == nil {
 				// 在方案集中查找匹配的 package 类型计划
-				for _, plan := range planSet.Plans {
+				for _, plan := range planSet.Edges.Plans {
 					if plan.ID == req.PackageID && plan.Type == "package" && plan.Status == 1 {
-						result, err := h.rechargeService.CreateTenantOrderJSAPI(userID, *device.TenantID, planSet.ID, &plan, openIDStr, clientIP)
+						result, err := h.rechargeService.CreateTenantOrderJSAPI(userID, *device.TenantID, planSet.ID, plan, openIDStr, clientIP)
 						if err != nil {
 							c.JSON(http.StatusInternalServerError, gin.H{
 								"code":    500,
@@ -464,8 +466,10 @@ func (h *RechargeHandler) GetDevicePlanInfo(c *gin.Context) {
 	}
 
 	// Look up device
-	var device models.RegisteredDevice
-	if err := database.DB.First(&device, "machine_code = ?", machineCode).Error; err != nil {
+	device, err := database.DB.RegisteredDevice.Query().
+		Where(registereddevice.MachineCode(machineCode)).
+		Only(c.Request.Context())
+	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{
 			"code":    404,
 			"message": "设备未找到",
@@ -482,8 +486,8 @@ func (h *RechargeHandler) GetDevicePlanInfo(c *gin.Context) {
 	}
 
 	// Look up tenant
-	var tenant models.Tenant
-	if err := database.DB.First(&tenant, "id = ?", *device.TenantID).Error; err != nil {
+	tenant, err := database.DB.Tenant.Get(c.Request.Context(), *device.TenantID)
+	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{
 			"code":    404,
 			"message": "商户未找到",
@@ -504,9 +508,9 @@ func (h *RechargeHandler) GetDevicePlanInfo(c *gin.Context) {
 	// Build response
 	rateCents := 0
 	rateUnit := "minute"
-	if planSet.GlobalRatePlan != nil {
-		rateCents = planSet.GlobalRatePlan.Rate
-		rateUnit = planSet.GlobalRatePlan.Unit
+	if planSet.Edges.GlobalRatePlan != nil {
+		rateCents = planSet.Edges.GlobalRatePlan.Rate
+		rateUnit = planSet.Edges.GlobalRatePlan.Unit
 	}
 
 	unitDisplay := "分钟"
@@ -525,7 +529,7 @@ func (h *RechargeHandler) GetDevicePlanInfo(c *gin.Context) {
 
 	// Build plans list
 	plans := []gin.H{}
-	for _, plan := range planSet.Plans {
+	for _, plan := range planSet.Edges.Plans {
 		if plan.Status != 1 {
 			continue
 		}

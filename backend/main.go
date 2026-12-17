@@ -33,7 +33,7 @@ var appClientFS embed.FS
 func main() {
 	cfg := config.Load()
 
-	if err := database.InitMySQL(&cfg.Database); err != nil {
+	if err := database.InitPostgres(&cfg.Database); err != nil {
 		log.Fatalf("数据库连接失败: %v", err)
 	}
 	defer database.Close()
@@ -124,7 +124,7 @@ func runStartupTasks(cfg *config.Config) {
 	appLogService.CloseOrphanedAppLogs()
 
 	moonlightHostService := services.GetMoonlightHostService()
-	if err := moonlightHostService.MigrateFromSystemConfig(database.DB); err != nil {
+	if err := moonlightHostService.MigrateFromSystemConfig(); err != nil {
 		log.Printf("Warning: Failed to migrate moonlight config: %v", err)
 	}
 

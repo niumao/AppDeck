@@ -13,5 +13,3 @@ func CORS() gin.HandlerFunc {
 	config.AllowHeaders = []string{"Origin", "Content-Type", "Authorization"}
 	return cors.New(config)
 }
-
-

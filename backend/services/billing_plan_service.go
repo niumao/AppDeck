@@ -1,12 +1,14 @@
 package services
 
 import (
-	"appdeck/database"
-	"appdeck/models"
+	"context"
 	"errors"
 	"time"
 
-	"github.com/google/uuid"
+	"appdeck/database"
+	"appdeck/ent"
+	"appdeck/ent/billingplan"
+	"appdeck/ent/billingsession"
 )
 
 type BillingPlanService struct{}
@@ -15,39 +17,30 @@ func NewBillingPlanService() *BillingPlanService {
 	return &BillingPlanService{}
 }
 
-func (s *BillingPlanService) GetAll() ([]models.BillingPlan, error) {
-	var plans []models.BillingPlan
-	err := database.DB.Order("is_default DESC, created_at DESC").Find(&plans).Error
-	return plans, err
+func (s *BillingPlanService) GetAll() ([]*ent.BillingPlan, error) {
+	return database.DB.BillingPlan.Query().
+		Order(ent.Desc(billingplan.FieldIsDefault), ent.Desc(billingplan.FieldCreatedAt)).
+		All(context.Background())
 }
 
-func (s *BillingPlanService) GetByID(id string) (*models.BillingPlan, error) {
-	var plan models.BillingPlan
-	err := database.DB.Where("id = ?", id).First(&plan).Error
-	if err != nil {
-		return nil, err
-	}
-	return &plan, nil
+func (s *BillingPlanService) GetByID(id string) (*ent.BillingPlan, error) {
+	return database.DB.BillingPlan.Get(context.Background(), id)
 }
 
 func (s *BillingPlanService) Create(name string, rate int, unit string, description string, isDefault, status int) (string, error) {
+	ctx := context.Background()
 	if isDefault == 1 {
-		database.DB.Model(&models.BillingPlan{}).Where("is_default = 1").Update("is_default", 0)
+		database.DB.BillingPlan.Update().Where(billingplan.IsDefault(1)).SetIsDefault(0).Save(ctx)
 	}
 
-	plan := models.BillingPlan{
-		ID:          uuid.New().String(),
-		Name:        name,
-		Rate:        rate,
-		Unit:        unit,
-		Description: description,
-		IsDefault:   isDefault,
-		Status:      status,
-		CreatedAt:   time.Now(),
-		UpdatedAt:   time.Now(),
-	}
-
-	err := database.DB.Create(&plan).Error
+	plan, err := database.DB.BillingPlan.Create().
+		SetName(name).
+		SetRate(rate).
+		SetUnit(unit).
+		SetDescription(description).
+		SetIsDefault(isDefault).
+		SetStatus(status).
+		Save(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -56,38 +49,50 @@ func (s *BillingPlanService) Create(name string, rate int, unit string, descript
 }
 
 func (s *BillingPlanService) Update(id string, updates map[string]interface{}) error {
+	ctx := context.Background()
 	if isDefault, ok := updates["is_default"]; ok && isDefault == 1 {
-		database.DB.Model(&models.BillingPlan{}).Where("id != ? AND is_default = 1", id).Update("is_default", 0)
+		database.DB.BillingPlan.Update().
+			Where(billingplan.IDNEQ(id), billingplan.IsDefault(1)).
+			SetIsDefault(0).
+			Save(ctx)
 	}
 
-	updates["updated_at"] = time.Now()
-	return database.DB.Model(&models.BillingPlan{}).Where("id = ?", id).Updates(updates).Error
+	builder := database.DB.BillingPlan.UpdateOneID(id)
+	mut := builder.Mutation()
+	for k, v := range updates {
+		if err := mut.SetField(k, v); err != nil {
+			return err
+		}
+	}
+	mut.SetUpdatedAt(time.Now())
+	_, err := builder.Save(ctx)
+	return err
 }
 
 func (s *BillingPlanService) Delete(id string) error {
-	var count int64
-	database.DB.Model(&models.BillingSession{}).Where("plan_id = ? AND ended_at IS NULL", id).Count(&count)
+	ctx := context.Background()
+	count, err := database.DB.BillingSession.Query().
+		Where(billingsession.PlanID(id), billingsession.EndedAtIsNil()).
+		Count(ctx)
+	if err != nil {
+		return err
+	}
 	if count > 0 {
 		return errors.New("无法删除：仍有活跃会话使用此计费方案")
 	}
 
-	return database.DB.Where("id = ?", id).Delete(&models.BillingPlan{}).Error
+	return database.DB.BillingPlan.DeleteOneID(id).Exec(ctx)
 }
 
-func (s *BillingPlanService) GetDefaultPlan() (*models.BillingPlan, error) {
-	var plan models.BillingPlan
-	err := database.DB.Where("is_default = 1 AND status = 1").First(&plan).Error
-	if err != nil {
-		return nil, err
-	}
-	return &plan, nil
+func (s *BillingPlanService) GetDefaultPlan() (*ent.BillingPlan, error) {
+	return database.DB.BillingPlan.Query().
+		Where(billingplan.IsDefault(1), billingplan.Status(1)).
+		Only(context.Background())
 }
 
-func (s *BillingPlanService) GetPromoPlan() (*models.BillingPlan, error) {
-	var plan models.BillingPlan
-	err := database.DB.Where("status = 1").Order("rate ASC").First(&plan).Error
-	if err != nil {
-		return nil, err
-	}
-	return &plan, nil
+func (s *BillingPlanService) GetPromoPlan() (*ent.BillingPlan, error) {
+	return database.DB.BillingPlan.Query().
+		Where(billingplan.Status(1)).
+		Order(ent.Asc(billingplan.FieldRate)).
+		First(context.Background())
 }

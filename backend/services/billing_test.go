@@ -1,13 +1,13 @@
 package services
 
 import (
-	"appdeck/models"
+	"appdeck/ent"
 	"testing"
 )
 
 func TestCalculateCost_Minute(t *testing.T) {
 	s := &SessionService{}
-	plan := &models.BillingPlan{Rate: 100, Unit: "minute"}
+	plan := &ent.BillingPlan{Rate: 100, Unit: "minute"}
 
 	tests := []struct {
 		name        string
@@ -36,7 +36,7 @@ func TestCalculateCost_Minute(t *testing.T) {
 
 func TestCalculateCost_Hour(t *testing.T) {
 	s := &SessionService{}
-	plan := &models.BillingPlan{Rate: 600, Unit: "hour"}
+	plan := &ent.BillingPlan{Rate: 600, Unit: "hour"}
 
 	tests := []struct {
 		name        string
@@ -63,7 +63,7 @@ func TestCalculateCost_Hour(t *testing.T) {
 
 func TestCalculateCost_Day(t *testing.T) {
 	s := &SessionService{}
-	plan := &models.BillingPlan{Rate: 5000, Unit: "day"}
+	plan := &ent.BillingPlan{Rate: 5000, Unit: "day"}
 
 	tests := []struct {
 		name        string
@@ -88,7 +88,7 @@ func TestCalculateCost_Day(t *testing.T) {
 
 func TestCalculateCost_DefaultUnit(t *testing.T) {
 	s := &SessionService{}
-	plan := &models.BillingPlan{Rate: 100, Unit: "unknown_unit"}
+	plan := &ent.BillingPlan{Rate: 100, Unit: "unknown_unit"}
 
 	got := s.calculateCost(plan, 60)
 	if got != 100 {
@@ -126,7 +126,7 @@ func TestGetRatePerSecond(t *testing.T) {
 
 func TestCalculateCost_PartialUnitRoundsUp(t *testing.T) {
 	s := &SessionService{}
-	plan := &models.BillingPlan{Rate: 100, Unit: "minute"}
+	plan := &ent.BillingPlan{Rate: 100, Unit: "minute"}
 
 	if got := s.calculateCost(plan, 61); got != 200 {
 		t.Errorf("ceiling cost for 61s at 100/min should be 200, got %d", got)
@@ -135,7 +135,7 @@ func TestCalculateCost_PartialUnitRoundsUp(t *testing.T) {
 
 func TestCalculateCost_ExactBoundary(t *testing.T) {
 	s := &SessionService{}
-	plan := &models.BillingPlan{Rate: 100, Unit: "minute"}
+	plan := &ent.BillingPlan{Rate: 100, Unit: "minute"}
 
 	if got := s.calculateCost(plan, 60); got != 100 {
 		t.Errorf("cost at exact 1 minute boundary should be 100, got %d", got)

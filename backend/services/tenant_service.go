@@ -1,11 +1,14 @@
 package services
 
 import (
-	"appdeck/database"
-	"appdeck/models"
+	"context"
 	"errors"
 
-	"github.com/google/uuid"
+	"appdeck/database"
+	"appdeck/ent"
+	"appdeck/ent/registereddevice"
+	"appdeck/ent/tenant"
+
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -20,9 +23,12 @@ func GetTenantService() *TenantService {
 	return tenantServiceInstance
 }
 
-func (s *TenantService) Create(username, password, displayName, phone string) (*models.Tenant, error) {
-	var count int64
-	database.DB.Model(&models.Tenant{}).Where("username = ?", username).Count(&count)
+func (s *TenantService) Create(username, password, displayName, phone string) (*ent.Tenant, error) {
+	ctx := context.Background()
+	count, err := database.DB.Tenant.Query().Where(tenant.Username(username)).Count(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if count > 0 {
 		return nil, errors.New("username already exists")
 	}
@@ -32,81 +38,68 @@ func (s *TenantService) Create(username, password, displayName, phone string) (*
 		return nil, err
 	}
 
-	tenant := &models.Tenant{
-		ID:          uuid.New().String(),
-		Username:    username,
-		Password:    string(hashedPassword),
-		DisplayName: displayName,
-		Phone:       phone,
-		Status:      1,
-	}
-
-	if err := database.DB.Create(tenant).Error; err != nil {
-		return nil, err
-	}
-	return tenant, nil
+	return database.DB.Tenant.Create().
+		SetUsername(username).
+		SetPassword(string(hashedPassword)).
+		SetDisplayName(displayName).
+		SetPhone(phone).
+		SetStatus(1).
+		Save(ctx)
 }
 
-func (s *TenantService) FindByUsername(username string) (*models.Tenant, error) {
-	var tenant models.Tenant
-	if err := database.DB.Where("username = ?", username).First(&tenant).Error; err != nil {
-		return nil, err
-	}
-	return &tenant, nil
+func (s *TenantService) FindByUsername(username string) (*ent.Tenant, error) {
+	return database.DB.Tenant.Query().Where(tenant.Username(username)).Only(context.Background())
 }
 
-func (s *TenantService) FindByID(id string) (*models.Tenant, error) {
-	var tenant models.Tenant
-	if err := database.DB.Where("id = ?", id).First(&tenant).Error; err != nil {
-		return nil, err
-	}
-	return &tenant, nil
+func (s *TenantService) FindByID(id string) (*ent.Tenant, error) {
+	return database.DB.Tenant.Get(context.Background(), id)
 }
 
-func (s *TenantService) VerifyPassword(tenant *models.Tenant, password string) bool {
-	return bcrypt.CompareHashAndPassword([]byte(tenant.Password), []byte(password)) == nil
+func (s *TenantService) VerifyPassword(t *ent.Tenant, password string) bool {
+	return bcrypt.CompareHashAndPassword([]byte(t.Password), []byte(password)) == nil
 }
 
-func (s *TenantService) GetAll(page, limit int, search string) ([]models.Tenant, int64, error) {
-	var tenants []models.Tenant
-	var total int64
-
-	query := database.DB.Model(&models.Tenant{})
+func (s *TenantService) GetAll(page, limit int, search string) ([]*ent.Tenant, int64, error) {
+	ctx := context.Background()
+	query := database.DB.Tenant.Query()
 	if search != "" {
-		query = query.Where("username LIKE ? OR display_name LIKE ? OR phone LIKE ?",
-			"%"+search+"%", "%"+search+"%", "%"+search+"%")
+		query = query.Where(tenant.Or(
+			tenant.UsernameContains(search),
+			tenant.DisplayNameContains(search),
+			tenant.PhoneContains(search),
+		))
 	}
 
-	if err := query.Count(&total).Error; err != nil {
+	total, err := query.Clone().Count(ctx)
+	if err != nil {
 		return nil, 0, err
 	}
 
 	offset := (page - 1) * limit
-	if err := query.Order("created_at DESC").Offset(offset).Limit(limit).Find(&tenants).Error; err != nil {
+	tenants, err := query.Order(ent.Desc(tenant.FieldCreatedAt)).Offset(offset).Limit(limit).All(ctx)
+	if err != nil {
 		return nil, 0, err
 	}
 
-	return tenants, total, nil
+	return tenants, int64(total), nil
 }
 
-func (s *TenantService) GetAllActive() ([]models.Tenant, error) {
-	var tenants []models.Tenant
-	if err := database.DB.Where("status = 1").Order("display_name ASC").Find(&tenants).Error; err != nil {
-		return nil, err
-	}
-	return tenants, nil
+func (s *TenantService) GetAllActive() ([]*ent.Tenant, error) {
+	return database.DB.Tenant.Query().
+		Where(tenant.Status(1)).
+		Order(ent.Asc(tenant.FieldDisplayName)).
+		All(context.Background())
 }
 
 func (s *TenantService) Update(id, displayName, phone string) error {
-	result := database.DB.Model(&models.Tenant{}).Where("id = ?", id).
-		Updates(map[string]interface{}{
-			"display_name": displayName,
-			"phone":        phone,
-		})
-	if result.RowsAffected == 0 {
+	_, err := database.DB.Tenant.UpdateOneID(id).
+		SetDisplayName(displayName).
+		SetPhone(phone).
+		Save(context.Background())
+	if ent.IsNotFound(err) {
 		return errors.New("TENANT_NOT_FOUND")
 	}
-	return result.Error
+	return err
 }
 
 func (s *TenantService) UpdatePassword(id, newPassword string) error {
@@ -114,55 +107,60 @@ func (s *TenantService) UpdatePassword(id, newPassword string) error {
 	if err != nil {
 		return err
 	}
-	result := database.DB.Model(&models.Tenant{}).Where("id = ?", id).
-		Update("password", string(hashedPassword))
-	if result.RowsAffected == 0 {
+	_, err = database.DB.Tenant.UpdateOneID(id).SetPassword(string(hashedPassword)).Save(context.Background())
+	if ent.IsNotFound(err) {
 		return errors.New("TENANT_NOT_FOUND")
 	}
-	return result.Error
+	return err
 }
 
 func (s *TenantService) UpdateStatus(id string, status int) error {
-	result := database.DB.Model(&models.Tenant{}).Where("id = ?", id).
-		Update("status", status)
-	if result.RowsAffected == 0 {
+	_, err := database.DB.Tenant.UpdateOneID(id).SetStatus(status).Save(context.Background())
+	if ent.IsNotFound(err) {
 		return errors.New("TENANT_NOT_FOUND")
 	}
-	return result.Error
+	return err
 }
 
 func (s *TenantService) Delete(id string) error {
-	database.DB.Model(&models.RegisteredDevice{}).Where("tenant_id = ?", id).
-		Update("tenant_id", nil)
+	ctx := context.Background()
+	database.DB.RegisteredDevice.Update().
+		Where(registereddevice.TenantID(id)).
+		ClearTenantID().
+		Save(ctx)
 
-	result := database.DB.Where("id = ?", id).Delete(&models.Tenant{})
-	if result.RowsAffected == 0 {
+	err := database.DB.Tenant.DeleteOneID(id).Exec(ctx)
+	if ent.IsNotFound(err) {
 		return errors.New("TENANT_NOT_FOUND")
 	}
-	return result.Error
+	return err
 }
 
 func (s *TenantService) UpdateBillingConfig(id string, planSetID *string, globalEnabled *int, freePlay *int) error {
-	updates := map[string]interface{}{}
+	upd := database.DB.Tenant.UpdateOneID(id)
+	changed := false
 	if planSetID != nil {
+		changed = true
 		if *planSetID == "" {
-			updates["plan_set_id"] = nil
+			upd = upd.ClearPlanSetID()
 		} else {
-			updates["plan_set_id"] = *planSetID
+			upd = upd.SetPlanSetID(*planSetID)
 		}
 	}
 	if globalEnabled != nil {
-		updates["global_enabled"] = *globalEnabled
+		changed = true
+		upd = upd.SetGlobalEnabled(*globalEnabled)
 	}
 	if freePlay != nil {
-		updates["free_play"] = *freePlay
+		changed = true
+		upd = upd.SetFreePlay(*freePlay)
 	}
-	if len(updates) == 0 {
+	if !changed {
 		return nil
 	}
-	result := database.DB.Model(&models.Tenant{}).Where("id = ?", id).Updates(updates)
-	if result.RowsAffected == 0 {
+	_, err := upd.Save(context.Background())
+	if ent.IsNotFound(err) {
 		return errors.New("TENANT_NOT_FOUND")
 	}
-	return result.Error
+	return err
 }

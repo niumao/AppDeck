@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"appdeck/config"
+	"appdeck/ent"
 	"appdeck/middleware"
-	"appdeck/models"
 	"appdeck/services"
 
 	"github.com/gin-gonic/gin"
@@ -285,7 +285,7 @@ func (h *AuthHandler) GetBalance(c *gin.Context) {
 		return
 	}
 
-	user := userInterface.(*models.User)
+	user := userInterface.(*ent.User)
 
 	// Check for active billing session and calculate accumulated cost
 	totalBalance := user.GetTotalBalance()
@@ -308,9 +308,9 @@ func (h *AuthHandler) GetBalance(c *gin.Context) {
 		var unit string
 
 		// Prefer the active session's plan over the default plan
-		if activeSession != nil && activeSession.Plan != nil && activeSession.Plan.Rate > 0 {
-			rate = activeSession.Plan.Rate
-			unit = activeSession.Plan.Unit
+		if activeSession != nil && activeSession.Edges.Plan != nil && activeSession.Edges.Plan.Rate > 0 {
+			rate = activeSession.Edges.Plan.Rate
+			unit = activeSession.Edges.Plan.Unit
 		} else {
 			plan, err := h.billingPlanService.GetDefaultPlan()
 			if err == nil && plan != nil && plan.Rate > 0 {
@@ -380,7 +380,7 @@ func (h *AuthHandler) GetDeviceStatus(c *gin.Context) {
 	user := middleware.GetUser(c)
 	var currentUserID string
 	if user != nil {
-		currentUserID = user.(*models.User).ID
+		currentUserID = user.(*ent.User).ID
 	}
 
 	// Prefer the admin-configured name (set on /admin/devices) over the
@@ -479,7 +479,7 @@ func (h *AuthHandler) WechatOAuthCallback(c *gin.Context) {
 	}
 
 	// 根据 scope 确定 auth_level 和是否需要获取用户信息
-	var user *models.User
+	var user *ent.User
 	var authLevel string
 
 	log.Printf("[NICKNAME-DEBUG] OAuth callback: scope=%q, openID=%s", tokenResp.Scope, tokenResp.OpenID)
@@ -634,7 +634,7 @@ func (h *AuthHandler) BindDevice(c *gin.Context) {
 		return
 	}
 
-	userModel := user.(*models.User)
+	userModel := user.(*ent.User)
 
 	var req BindDeviceRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -754,7 +754,7 @@ func (h *AuthHandler) BindDevice(c *gin.Context) {
 	// 3.5. 检查用户是否关注公众号 (WeChat Official Account follow check)
 	oaService := services.GetWeChatOAService()
 	if oaService != nil {
-		followed, err := oaService.CheckFollow(userModel.OpenID)
+		followed, err := oaService.CheckFollow(userModel.Openid)
 		if err != nil {
 			log.Printf("Warning: Failed to check OA follow status for user %s: %v", userModel.ID, err)
 			// Continue - don't block bind-device on follow check failure
@@ -848,21 +848,21 @@ func (h *AuthHandler) BindDevice(c *gin.Context) {
 		}
 	} else {
 		sessionID = existingSession.ID
-		if existingSession.Plan != nil {
+		if existingSession.Edges.Plan != nil {
 			planID = existingSession.PlanID
-			planRateCents = existingSession.Plan.Rate
-			planUnit = existingSession.Plan.Unit
+			planRateCents = existingSession.Edges.Plan.Rate
+			planUnit = existingSession.Edges.Plan.Unit
 		}
 		// Recalculate remaining seconds
-		if existingSession.Plan != nil {
+		if existingSession.Edges.Plan != nil {
 			var ratePerSecond float64
-			switch existingSession.Plan.Unit {
+			switch existingSession.Edges.Plan.Unit {
 			case "minute":
-				ratePerSecond = float64(existingSession.Plan.Rate) / 60.0
+				ratePerSecond = float64(existingSession.Edges.Plan.Rate) / 60.0
 			case "hour":
-				ratePerSecond = float64(existingSession.Plan.Rate) / 3600.0
+				ratePerSecond = float64(existingSession.Edges.Plan.Rate) / 3600.0
 			default:
-				ratePerSecond = float64(existingSession.Plan.Rate) / 60.0
+				ratePerSecond = float64(existingSession.Edges.Plan.Rate) / 60.0
 			}
 			if ratePerSecond > 0 {
 				remainingSeconds = int(float64(balanceCents) / ratePerSecond)
@@ -952,7 +952,7 @@ func (h *AuthHandler) BindDevice(c *gin.Context) {
 			)
 
 			// Send customer service message
-			err = oaService.SendCustomerMessage(userModel.OpenID, message)
+			err = oaService.SendCustomerMessage(userModel.Openid, message)
 			if err != nil {
 				log.Printf("Warning: Failed to send login success message to user %s: %v", userModel.ID, err)
 				// Don't propagate error - this is best-effort notification
@@ -976,7 +976,7 @@ func (h *AuthHandler) CheckFollow(c *gin.Context) {
 		return
 	}
 
-	userModel := user.(*models.User)
+	userModel := user.(*ent.User)
 
 	// Get OA service
 	oaService := services.GetWeChatOAService()
@@ -990,7 +990,7 @@ func (h *AuthHandler) CheckFollow(c *gin.Context) {
 	}
 
 	// Check follow status
-	followed, err := oaService.CheckFollow(userModel.OpenID)
+	followed, err := oaService.CheckFollow(userModel.Openid)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,

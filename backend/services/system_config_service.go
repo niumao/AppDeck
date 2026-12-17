@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -8,9 +9,8 @@ import (
 	"strings"
 
 	"appdeck/database"
-	"appdeck/models"
-
-	"gorm.io/gorm"
+	"appdeck/ent"
+	"appdeck/ent/systemconfig"
 )
 
 type SystemConfigService struct{}
@@ -31,58 +31,48 @@ func GetSystemConfigService() *SystemConfigService {
 }
 
 // GetConfigByKey retrieves a configuration by key
-func (s *SystemConfigService) GetConfigByKey(key string) (*models.SystemConfig, error) {
-	var config models.SystemConfig
-	err := database.DB.Where("`key` = ?", key).First(&config).Error
+func (s *SystemConfigService) GetConfigByKey(key string) (*ent.SystemConfig, error) {
+	config, err := database.DB.SystemConfig.Query().Where(systemconfig.Key(key)).Only(context.Background())
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if ent.IsNotFound(err) {
 			return nil, nil // Return nil for not found (not an error)
 		}
 		return nil, err
 	}
-	return &config, nil
+	return config, nil
 }
 
 // UpdateConfig creates or updates a configuration
-func (s *SystemConfigService) UpdateConfig(key, value, description string) (*models.SystemConfig, error) {
-	var config models.SystemConfig
-	err := database.DB.Where("`key` = ?", key).First(&config).Error
+func (s *SystemConfigService) UpdateConfig(key, value, description string) (*ent.SystemConfig, error) {
+	ctx := context.Background()
+	config, err := database.DB.SystemConfig.Query().Where(systemconfig.Key(key)).Only(ctx)
 
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			// Create new config
-			config = models.SystemConfig{
-				Key:         key,
-				Value:       value,
-				Description: description,
-			}
-			if err := database.DB.Create(&config).Error; err != nil {
-				return nil, err
-			}
-			return &config, nil
+		if ent.IsNotFound(err) {
+			return database.DB.SystemConfig.Create().
+				SetKey(key).
+				SetValue(value).
+				SetDescription(description).
+				Save(ctx)
 		}
 		return nil, err
 	}
 
 	// Update existing config
-	config.Value = value
+	builder := config.Update().SetValue(value)
 	if description != "" {
-		config.Description = description
+		builder = builder.SetDescription(description)
 	}
-	if err := database.DB.Save(&config).Error; err != nil {
-		return nil, err
-	}
-
-	return &config, nil
+	return builder.Save(ctx)
 }
 
 // GetMoonlightHost retrieves the Moonlight host configuration
-func (s *SystemConfigService) GetMoonlightHost() (*models.SystemConfig, error) {
+func (s *SystemConfigService) GetMoonlightHost() (*ent.SystemConfig, error) {
 	return s.GetConfigByKey("moonlight_host")
 }
 
 // UpdateMoonlightHost updates the Moonlight host configuration with validation
-func (s *SystemConfigService) UpdateMoonlightHost(value string) (*models.SystemConfig, error) {
+func (s *SystemConfigService) UpdateMoonlightHost(value string) (*ent.SystemConfig, error) {
 	// Validate the value
 	if err := s.ValidateMoonlightHost(value); err != nil {
 		return nil, err
@@ -188,12 +178,12 @@ func (s *SystemConfigService) SeedDefaultMoonlightHost() error {
 }
 
 // GetMoonlightPort retrieves the Moonlight port configuration
-func (s *SystemConfigService) GetMoonlightPort() (*models.SystemConfig, error) {
+func (s *SystemConfigService) GetMoonlightPort() (*ent.SystemConfig, error) {
 	return s.GetConfigByKey("moonlight_port")
 }
 
 // UpdateMoonlightPort updates the Moonlight port configuration with validation
-func (s *SystemConfigService) UpdateMoonlightPort(value string) (*models.SystemConfig, error) {
+func (s *SystemConfigService) UpdateMoonlightPort(value string) (*ent.SystemConfig, error) {
 	// Validate the value
 	if err := s.ValidateMoonlightPort(value); err != nil {
 		return nil, err

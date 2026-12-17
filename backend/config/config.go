@@ -27,9 +27,9 @@ type WeChatConfig struct {
 	MchKeyPath     string
 	PayNotifyURL   string
 	// Official Account config (may differ from OAuth AppID)
-	OAAppID       string
-	OAAppSecret   string
-	OAFollowURL   string // QR code image URL for following the Official Account (displayed in H5 follow gate)
+	OAAppID     string
+	OAAppSecret string
+	OAFollowURL string // QR code image URL for following the Official Account (displayed in H5 follow gate)
 }
 
 type JWTConfig struct {
@@ -49,7 +49,7 @@ type DatabaseConfig struct {
 	User     string
 	Password string
 	DBName   string
-	Charset  string
+	SSLMode  string
 }
 
 type DataConfig struct {
@@ -71,11 +71,11 @@ func Load() *Config {
 		},
 		Database: DatabaseConfig{
 			Host:     getEnv("DB_HOST", "localhost"),
-			Port:     getEnv("DB_PORT", "3306"),
+			Port:     getEnv("DB_PORT", "5432"),
 			User:     getEnv("DB_USER", "appdeck"),
 			Password: getEnv("DB_PASSWORD", "appdeck"),
 			DBName:   getEnv("DB_NAME", "appdeck"),
-			Charset:  getEnv("DB_CHARSET", "utf8mb4"),
+			SSLMode:  getEnv("DB_SSLMODE", "disable"),
 		},
 		Data: DataConfig{
 			IconsDir:   getEnv("DATA_ICONS_DIR", "./data/icons"),
@@ -92,9 +92,9 @@ func Load() *Config {
 			MchKeyPath:     getEnv("WECHAT_MCH_KEY_PATH", ""),
 			PayNotifyURL:   getEnv("WECHAT_PAY_NOTIFY_URL", ""),
 			// Official Account (fallback to main AppID if not set separately)
-			OAAppID:       getEnv("WECHAT_OA_APPID", getEnv("WECHAT_APP_ID", "")),
-			OAAppSecret:   getEnv("WECHAT_OA_APPSECRET", getEnv("WECHAT_APP_SECRET", "")),
-			OAFollowURL:   getEnv("WECHAT_OA_FOLLOW_URL", ""),
+			OAAppID:     getEnv("WECHAT_OA_APPID", getEnv("WECHAT_APP_ID", "")),
+			OAAppSecret: getEnv("WECHAT_OA_APPSECRET", getEnv("WECHAT_APP_SECRET", "")),
+			OAFollowURL: getEnv("WECHAT_OA_FOLLOW_URL", ""),
 		},
 		JWT: JWTConfig{
 			Secret:      getEnv("JWT_SECRET", "appdeck-jwt-secret-key"),

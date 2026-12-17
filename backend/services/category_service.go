@@ -1,12 +1,14 @@
 package services
 
 import (
+	"context"
 	"fmt"
 
 	"appdeck/database"
+	"appdeck/ent"
+	"appdeck/ent/app"
+	"appdeck/ent/category"
 	"appdeck/models"
-
-	"github.com/google/uuid"
 )
 
 type CategoryService struct {
@@ -20,154 +22,104 @@ func NewCategoryService() *CategoryService {
 }
 
 // GetAll 获取所有分类
-func (s *CategoryService) GetAll() ([]models.Category, error) {
-	var categories []models.Category
-	if err := database.DB.Order("order_num ASC").Find(&categories).Error; err != nil {
-		return nil, err
-	}
-	return categories, nil
+func (s *CategoryService) GetAll() ([]*ent.Category, error) {
+	return database.DB.Category.Query().
+		Order(ent.Asc(category.FieldOrderNum)).
+		All(context.Background())
 }
 
 // GetAllWithAppCount 获取所有分类（带应用数量）
 func (s *CategoryService) GetAllWithAppCount() ([]models.CategoryWithAppCount, error) {
-	var categories []models.Category
-	if err := database.DB.Order("order_num ASC").Find(&categories).Error; err != nil {
+	ctx := context.Background()
+	categories, err := database.DB.Category.Query().
+		Order(ent.Asc(category.FieldOrderNum)).
+		WithApps().
+		All(ctx)
+	if err != nil {
 		return nil, err
 	}
 
 	result := make([]models.CategoryWithAppCount, len(categories))
 	for i, cat := range categories {
-		var count int64
-		database.DB.Table("app_categories").Where("category_id = ?", cat.ID).Count(&count)
 		result[i] = models.CategoryWithAppCount{
 			Category: cat,
-			AppCount: int(count),
+			AppCount: len(cat.Edges.Apps),
 		}
 	}
 	return result, nil
 }
 
 // GetByID 根据ID获取分类
-func (s *CategoryService) GetByID(id string) (*models.Category, error) {
-	var category models.Category
-	if err := database.DB.First(&category, "id = ?", id).Error; err != nil {
-		return nil, err
-	}
-	return &category, nil
+func (s *CategoryService) GetByID(id string) (*ent.Category, error) {
+	return database.DB.Category.Get(context.Background(), id)
 }
 
 // Create 创建分类
-func (s *CategoryService) Create(category *models.Category) (*models.Category, error) {
-	// 生成 UUID
-	category.ID = uuid.New().String()
-
-	tx := database.DB.Begin()
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
+func (s *CategoryService) Create(name string, orderNum int) (*ent.Category, error) {
+	ctx := context.Background()
+	return ent.WithTxResult(ctx, database.DB, func(tx *ent.Tx) (*ent.Category, error) {
+		cat, err := tx.Category.Create().SetName(name).SetOrderNum(orderNum).Save(ctx)
+		if err != nil {
+			return nil, err
 		}
-	}()
-
-	if err := tx.Create(category).Error; err != nil {
-		tx.Rollback()
-		return nil, err
-	}
-
-	// 版本号自增
-	if err := s.versionService.IncrementVersion(); err != nil {
-		tx.Rollback()
-		return nil, err
-	}
-
-	if err := tx.Commit().Error; err != nil {
-		return nil, err
-	}
-
-	return category, nil
+		if err := s.versionService.IncrementVersionTx(ctx, tx); err != nil {
+			return nil, err
+		}
+		return cat, nil
+	})
 }
 
-// Update 更新分类
-func (s *CategoryService) Update(id string, updates map[string]interface{}) (*models.Category, error) {
-	tx := database.DB.Begin()
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
+// Update 更新分类。updates keys are ent field names.
+func (s *CategoryService) Update(id string, updates map[string]interface{}) (*ent.Category, error) {
+	ctx := context.Background()
+	err := ent.WithTx(ctx, database.DB, func(tx *ent.Tx) error {
+		builder := tx.Category.UpdateOneID(id)
+		mut := builder.Mutation()
+		for k, v := range updates {
+			if err := mut.SetField(k, v); err != nil {
+				return err
+			}
 		}
-	}()
-
-	if err := tx.Model(&models.Category{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-		tx.Rollback()
+		if _, err := builder.Save(ctx); err != nil {
+			return err
+		}
+		return s.versionService.IncrementVersionTx(ctx, tx)
+	})
+	if err != nil {
 		return nil, err
 	}
-
-	// 版本号自增
-	if err := s.versionService.IncrementVersion(); err != nil {
-		tx.Rollback()
-		return nil, err
-	}
-
-	if err := tx.Commit().Error; err != nil {
-		return nil, err
-	}
-
 	return s.GetByID(id)
 }
 
 // Delete 删除分类
 func (s *CategoryService) Delete(id string) error {
-	// 检查是否有应用使用该分类
-	var count int64
-	if err := database.DB.Table("app_categories").Where("category_id = ?", id).Count(&count).Error; err != nil {
+	ctx := context.Background()
+
+	count, err := database.DB.App.Query().Where(app.HasCategoriesWith(category.ID(id))).Count(ctx)
+	if err != nil {
 		return err
 	}
 	if count > 0 {
 		return fmt.Errorf("该分类下还有 %d 个应用，无法删除", count)
 	}
 
-	tx := database.DB.Begin()
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
+	return ent.WithTx(ctx, database.DB, func(tx *ent.Tx) error {
+		if err := tx.Category.DeleteOneID(id).Exec(ctx); err != nil {
+			return err
 		}
-	}()
-
-	if err := tx.Delete(&models.Category{}, "id = ?", id).Error; err != nil {
-		tx.Rollback()
-		return err
-	}
-
-	// 版本号自增
-	if err := s.versionService.IncrementVersion(); err != nil {
-		tx.Rollback()
-		return err
-	}
-
-	return tx.Commit().Error
+		return s.versionService.IncrementVersionTx(ctx, tx)
+	})
 }
 
 // UpdateOrder 批量更新分类顺序
 func (s *CategoryService) UpdateOrder(orders map[string]int) error {
-	tx := database.DB.Begin()
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
+	ctx := context.Background()
+	return ent.WithTx(ctx, database.DB, func(tx *ent.Tx) error {
+		for id, order := range orders {
+			if _, err := tx.Category.UpdateOneID(id).SetOrderNum(order).Save(ctx); err != nil {
+				return err
+			}
 		}
-	}()
-
-	for id, order := range orders {
-		if err := tx.Model(&models.Category{}).Where("id = ?", id).Update("order_num", order).Error; err != nil {
-			tx.Rollback()
-			return err
-		}
-	}
-
-	// 版本号自增
-	if err := s.versionService.IncrementVersion(); err != nil {
-		tx.Rollback()
-		return err
-	}
-
-	return tx.Commit().Error
+		return s.versionService.IncrementVersionTx(ctx, tx)
+	})
 }
-
-

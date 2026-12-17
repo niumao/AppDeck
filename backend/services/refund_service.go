@@ -1,14 +1,15 @@
 package services
 
 import (
-	"appdeck/database"
-	"appdeck/models"
+	"context"
 	"errors"
 	"math"
-	"time"
 
-	"github.com/google/uuid"
-	"gorm.io/gorm/clause"
+	"appdeck/database"
+	"appdeck/ent"
+	"appdeck/ent/rechargeorder"
+	"appdeck/ent/user"
+	"appdeck/models"
 )
 
 type RefundService struct{}
@@ -42,8 +43,8 @@ func unitToMinutes(unit string) int {
 
 // PreviewRefund calculates refund amount without executing
 func (s *RefundService) PreviewRefund(orderID string) (*RefundPreview, error) {
-	var order models.RechargeOrder
-	if err := database.DB.First(&order, "id = ?", orderID).Error; err != nil {
+	order, err := database.DB.RechargeOrder.Get(context.Background(), orderID)
+	if err != nil {
 		return nil, err
 	}
 
@@ -105,143 +106,127 @@ func (s *RefundService) ProcessRefund(orderID string) (*RefundPreview, error) {
 		return nil, errors.New("no refundable amount")
 	}
 
-	tx := database.DB.Begin()
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
+	ctx := context.Background()
+	err = ent.WithTx(ctx, database.DB, func(tx *ent.Tx) error {
+		// Lock and reload order
+		order, err := tx.RechargeOrder.Query().
+			Where(rechargeorder.ID(orderID)).
+			ForUpdate().
+			Only(ctx)
+		if err != nil {
+			return err
 		}
-	}()
 
-	// Lock and reload order
-	var order models.RechargeOrder
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		First(&order, "id = ?", orderID).Error; err != nil {
-		tx.Rollback()
-		return nil, err
-	}
+		refundAmount := preview.RefundableCents
 
-	refundAmount := preview.RefundableCents
+		if order.Scope == "tenant" {
+			// Tenant refund: remove minutes_remaining from UserTenantBalance
+			if order.TenantID != nil && order.MinutesRemaining > 0 {
+				tenantBalanceService := NewTenantBalanceService()
+				if err := tenantBalanceService.RemoveMinutes(tx, ctx, order.UserID, *order.TenantID, order.MinutesRemaining); err != nil {
+					return err
+				}
+			}
 
-	if order.Scope == "tenant" {
-		// Tenant refund: remove minutes_remaining from UserTenantBalance
-		if order.TenantID != nil && order.MinutesRemaining > 0 {
-			tenantBalanceService := NewTenantBalanceService()
-			if err := tenantBalanceService.RemoveMinutes(tx, order.UserID, *order.TenantID, order.MinutesRemaining); err != nil {
-				tx.Rollback()
-				return nil, err
+			// Update order: set minutes_remaining to 0, update refunded_cents and refund_status
+			newRefundedCents := order.RefundedCents + refundAmount
+			refundStatus := "full"
+			if newRefundedCents < order.AmountCents {
+				refundStatus = "partial"
+			}
+
+			if _, err := order.Update().
+				SetMinutesRemaining(0).
+				SetRefundedCents(newRefundedCents).
+				SetRefundStatus(refundStatus).
+				Save(ctx); err != nil {
+				return err
+			}
+
+			// Create balance log
+			builder := tx.BalanceLog.Create().
+				SetUserID(order.UserID).
+				SetType("refund").
+				SetScope("tenant").
+				SetAmountCents(refundAmount).
+				SetOrderID(orderID).
+				SetRemark("Tenant package refund")
+			if order.TenantID != nil {
+				builder = builder.SetTenantID(*order.TenantID)
+			}
+			if _, err := builder.Save(ctx); err != nil {
+				return err
+			}
+
+		} else {
+			// Global refund: deduct from user balance, remove proportional bonus
+			u, err := tx.User.Query().Where(user.ID(order.UserID)).ForUpdate().Only(ctx)
+			if err != nil {
+				return err
+			}
+
+			// Deduct refund from user.balance_cents
+			newBalance := u.BalanceCents - refundAmount
+			if newBalance < 0 {
+				newBalance = 0
+			}
+
+			// Remove proportional bonus
+			bonusToRemove := 0
+			if order.RealCents > 0 {
+				bonusRatio := float64(order.BonusCents) / float64(order.RealCents)
+				bonusToRemove = int(math.Floor(float64(refundAmount) * bonusRatio))
+				if bonusToRemove > u.BonusBalanceCents {
+					bonusToRemove = u.BonusBalanceCents
+				}
+			}
+
+			newBonusBalance := u.BonusBalanceCents - bonusToRemove
+			if newBonusBalance < 0 {
+				newBonusBalance = 0
+			}
+
+			if _, err := u.Update().
+				SetBalanceCents(newBalance).
+				SetBonusBalanceCents(newBonusBalance).
+				Save(ctx); err != nil {
+				return err
+			}
+
+			// Update order
+			newRefundedCents := order.RefundedCents + refundAmount
+			refundStatus := "full"
+			if newRefundedCents < order.AmountCents {
+				refundStatus = "partial"
+			}
+
+			if _, err := order.Update().
+				SetRealCentsRemaining(0).
+				SetRefundedCents(newRefundedCents).
+				SetRefundStatus(refundStatus).
+				Save(ctx); err != nil {
+				return err
+			}
+
+			// Create balance log
+			if _, err := tx.BalanceLog.Create().
+				SetUserID(order.UserID).
+				SetType("refund").
+				SetScope("global").
+				SetBalanceType("real").
+				SetAmountCents(-refundAmount).
+				SetBalanceBeforeCents(u.BalanceCents).
+				SetBalanceAfterCents(newBalance).
+				SetOrderID(orderID).
+				SetRemark("Global package refund").
+				Save(ctx); err != nil {
+				return err
 			}
 		}
 
-		// Update order: set minutes_remaining to 0, update refunded_cents and refund_status
-		newRefundedCents := order.RefundedCents + refundAmount
-		refundStatus := "full"
-		if newRefundedCents < order.AmountCents {
-			refundStatus = "partial"
-		}
-
-		if err := tx.Model(&order).Updates(map[string]interface{}{
-			"minutes_remaining": 0,
-			"refunded_cents":    newRefundedCents,
-			"refund_status":     refundStatus,
-		}).Error; err != nil {
-			tx.Rollback()
-			return nil, err
-		}
-
-		// Create balance log
-		orderIDPtr := &orderID
-		balanceLog := &models.BalanceLog{
-			ID:          uuid.New().String(),
-			UserID:      order.UserID,
-			Type:        "refund",
-			Scope:       "tenant",
-			TenantID:    order.TenantID,
-			AmountCents: refundAmount,
-			OrderID:     orderIDPtr,
-			Remark:      "Tenant package refund",
-			CreatedAt:   time.Now(),
-		}
-		if err := tx.Create(balanceLog).Error; err != nil {
-			tx.Rollback()
-			return nil, err
-		}
-
-	} else {
-		// Global refund: deduct from user balance, remove proportional bonus
-		var user models.User
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			First(&user, "id = ?", order.UserID).Error; err != nil {
-			tx.Rollback()
-			return nil, err
-		}
-
-		// Deduct refund from user.balance_cents
-		newBalance := user.BalanceCents - refundAmount
-		if newBalance < 0 {
-			newBalance = 0
-		}
-
-		// Remove proportional bonus
-		bonusToRemove := 0
-		if order.RealCents > 0 {
-			bonusRatio := float64(order.BonusCents) / float64(order.RealCents)
-			bonusToRemove = int(math.Floor(float64(refundAmount) * bonusRatio))
-			if bonusToRemove > user.BonusBalanceCents {
-				bonusToRemove = user.BonusBalanceCents
-			}
-		}
-
-		newBonusBalance := user.BonusBalanceCents - bonusToRemove
-		if newBonusBalance < 0 {
-			newBonusBalance = 0
-		}
-
-		if err := tx.Model(&user).Updates(map[string]interface{}{
-			"balance_cents":       newBalance,
-			"bonus_balance_cents": newBonusBalance,
-		}).Error; err != nil {
-			tx.Rollback()
-			return nil, err
-		}
-
-		// Update order
-		newRefundedCents := order.RefundedCents + refundAmount
-		refundStatus := "full"
-		if newRefundedCents < order.AmountCents {
-			refundStatus = "partial"
-		}
-
-		if err := tx.Model(&order).Updates(map[string]interface{}{
-			"real_cents_remaining": 0,
-			"refunded_cents":       newRefundedCents,
-			"refund_status":        refundStatus,
-		}).Error; err != nil {
-			tx.Rollback()
-			return nil, err
-		}
-
-		// Create balance log
-		orderIDPtr := &orderID
-		balanceLog := &models.BalanceLog{
-			ID:                 uuid.New().String(),
-			UserID:             order.UserID,
-			Type:               "refund",
-			Scope:              "global",
-			BalanceType:        "real",
-			AmountCents:        -refundAmount,
-			BalanceBeforeCents: user.BalanceCents,
-			BalanceAfterCents:  newBalance,
-			OrderID:            orderIDPtr,
-			Remark:             "Global package refund",
-			CreatedAt:          time.Now(),
-		}
-		if err := tx.Create(balanceLog).Error; err != nil {
-			tx.Rollback()
-			return nil, err
-		}
-	}
-
-	if err := tx.Commit().Error; err != nil {
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 

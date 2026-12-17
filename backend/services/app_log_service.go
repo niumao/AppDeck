@@ -1,12 +1,13 @@
 package services
 
 import (
-	"appdeck/database"
-	"appdeck/models"
+	"context"
 	"log"
 	"time"
 
-	"github.com/google/uuid"
+	"appdeck/database"
+	"appdeck/ent"
+	"appdeck/ent/sessionapplog"
 )
 
 type AppLogService struct{}
@@ -20,26 +21,22 @@ func (s *AppLogService) CreateAppLog(sessionID, appID, appName string) error {
 	// Close any open app log for this session first
 	s.CloseOpenAppLogs(sessionID, "user_switch")
 
-	now := time.Now()
-	appLog := models.SessionAppLog{
-		ID:         uuid.New().String(),
-		SessionID:  sessionID,
-		AppID:      appID,
-		AppName:    appName,
-		LaunchedAt: now,
-		CreatedAt:  now,
-		UpdatedAt:  now,
-	}
-
-	return database.DB.Create(&appLog).Error
+	_, err := database.DB.SessionAppLog.Create().
+		SetSessionID(sessionID).
+		SetAppID(appID).
+		SetAppName(appName).
+		SetLaunchedAt(time.Now()).
+		Save(context.Background())
+	return err
 }
 
 // EndAppLog closes the open app log for this session with the given reason.
 func (s *AppLogService) EndAppLog(sessionID, reason string) error {
-	var appLog models.SessionAppLog
-	err := database.DB.Where("session_id = ? AND quit_at IS NULL", sessionID).
-		Order("launched_at DESC").
-		First(&appLog).Error
+	ctx := context.Background()
+	appLog, err := database.DB.SessionAppLog.Query().
+		Where(sessionapplog.SessionID(sessionID), sessionapplog.QuitAtIsNil()).
+		Order(ent.Desc(sessionapplog.FieldLaunchedAt)).
+		First(ctx)
 	if err != nil {
 		return err // No open log found
 	}
@@ -47,37 +44,31 @@ func (s *AppLogService) EndAppLog(sessionID, reason string) error {
 	now := time.Now()
 	durationSec := int(now.Sub(appLog.LaunchedAt).Seconds())
 
-	return database.DB.Model(&appLog).Updates(map[string]interface{}{
-		"quit_at":      now,
-		"quit_reason":  reason,
-		"duration_sec": durationSec,
-		"updated_at":   now,
-	}).Error
+	_, err = appLog.Update().
+		SetQuitAt(now).
+		SetQuitReason(reason).
+		SetDurationSec(durationSec).
+		Save(ctx)
+	return err
 }
 
 // CloseOpenAppLogs closes all open app logs for a session (used on logout/session end).
 func (s *AppLogService) CloseOpenAppLogs(sessionID, reason string) {
-	now := time.Now()
-	database.DB.Model(&models.SessionAppLog{}).
-		Where("session_id = ? AND quit_at IS NULL", sessionID).
-		Updates(map[string]interface{}{
-			"quit_at":     now,
-			"quit_reason": reason,
-			"updated_at":  now,
-		})
+	database.DB.SessionAppLog.Update().
+		Where(sessionapplog.SessionID(sessionID), sessionapplog.QuitAtIsNil()).
+		SetQuitAt(time.Now()).
+		SetQuitReason(reason).
+		Save(context.Background())
 }
 
 // CloseOrphanedAppLogs closes all app logs left open from a previous server run.
 func (s *AppLogService) CloseOrphanedAppLogs() {
-	now := time.Now()
-	result := database.DB.Model(&models.SessionAppLog{}).
-		Where("quit_at IS NULL").
-		Updates(map[string]interface{}{
-			"quit_at":     now,
-			"quit_reason": "server_restart",
-			"updated_at":  now,
-		})
-	if result.RowsAffected > 0 {
-		log.Printf("Closed %d orphaned app logs on startup", result.RowsAffected)
+	n, err := database.DB.SessionAppLog.Update().
+		Where(sessionapplog.QuitAtIsNil()).
+		SetQuitAt(time.Now()).
+		SetQuitReason("server_restart").
+		Save(context.Background())
+	if err == nil && n > 0 {
+		log.Printf("Closed %d orphaned app logs on startup", n)
 	}
 }

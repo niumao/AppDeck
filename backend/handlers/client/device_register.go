@@ -6,7 +6,6 @@ import (
 
 	"appdeck/config"
 	"appdeck/database"
-	"appdeck/models"
 	"appdeck/services"
 
 	"github.com/gin-gonic/gin"
@@ -32,6 +31,12 @@ func NewDeviceRegisterHandler(cfg *config.Config) *DeviceRegisterHandler {
 func (h *DeviceRegisterHandler) CheckRegistration(c *gin.Context) {
 	hostID := c.Query("host_id")
 	machineCode := c.Query("machine_code")
+	// public_key is the device's base64 Ed25519 public key, submitted on its first
+	// registration attempt and pinned server-side (see CheckOrRegister). Required for
+	// signed requests to work later, but optional here so legacy devices without a
+	// keypair still register — DeviceAuthMiddleware falls back to the unsigned check
+	// for any device with no public_key on file.
+	publicKey := c.Query("public_key")
 
 	if hostID == "" || machineCode == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -46,7 +51,7 @@ func (h *DeviceRegisterHandler) CheckRegistration(c *gin.Context) {
 	ip := c.ClientIP()
 
 	// Check or register device
-	status, err := h.deviceService.CheckOrRegister(machineCode, hostID, ip)
+	status, err := h.deviceService.CheckOrRegister(machineCode, hostID, ip, publicKey)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
@@ -68,11 +73,10 @@ func (h *DeviceRegisterHandler) CheckRegistration(c *gin.Context) {
 		device, devErr := h.deviceStateService.GetDevice(hostID, machineCode)
 		if devErr == nil && device.BoundUserID != "" && device.ActiveSessionID != "" {
 			// Look up user info
-			var user models.User
-			if database.DB.Where("id = ?", device.BoundUserID).First(&user).Error == nil {
+			if user, err := database.DB.User.Get(c.Request.Context(), device.BoundUserID); err == nil {
 				reconnData, reconErr := h.sessionService.GetSessionReconnectData(device.ActiveSessionID)
 				if reconErr == nil {
-					token, tokenErr := h.authService.GenerateToken(&user)
+					token, tokenErr := h.authService.GenerateToken(user)
 					if tokenErr != nil {
 						log.Printf("Error generating token for active user: %v", tokenErr)
 					}
@@ -82,7 +86,7 @@ func (h *DeviceRegisterHandler) CheckRegistration(c *gin.Context) {
 							"nickname":   user.Nickname,
 							"avatar_url": user.AvatarURL,
 						},
-						"token":              token,
+						"token":             token,
 						"session_id":        reconnData.SessionID,
 						"remaining_seconds": reconnData.RemainingSeconds,
 						"balance_cents":     reconnData.BalanceCents,

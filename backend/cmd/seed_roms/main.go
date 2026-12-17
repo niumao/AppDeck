@@ -1,18 +1,18 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"appdeck/config"
 	"appdeck/database"
-	"appdeck/models"
-
-	"github.com/google/uuid"
+	"appdeck/ent/app"
+	"appdeck/ent/category"
+	"appdeck/services"
 )
 
 type romEntry struct {
@@ -303,10 +303,11 @@ type romDef struct {
 
 func main() {
 	cfg := config.Load()
-	if err := database.InitMySQL(&cfg.Database); err != nil {
+	if err := database.InitPostgres(&cfg.Database); err != nil {
 		log.Fatalf("DB connect failed: %v", err)
 	}
 	defer database.Close()
+	ctx := context.Background()
 
 	romDir := "/opt/EXP/appdeck2/roms"
 
@@ -346,7 +347,7 @@ func main() {
 
 		updated, created := 0, 0
 
-		for i, rom := range def.Entries {
+		for _, rom := range def.Entries {
 			// 优先查找中文文件名，回退到英文文件名
 			var ext string
 			var romFileName string
@@ -366,39 +367,47 @@ func main() {
 			// Icons served from local RetroArch thumbnails via playlist lookup
 			// (no external URL needed — Android WebView resolves retroarch:// protocol)
 
-			// 应用数据
-			appData := &models.App{
-				Name:          rom.CN,
-				Description:   "街机 - " + rom.CN,
-				LaunchType:    "retroarch",
-				RetroarchCore: def.Core,
-				RetroarchRom:  romPath,
-				LaunchParam:   rom.CN,
-				OrderNum:      388,
-				UpdatedAt:     time.Now(),
-			}
-
 			// Upsert: match by CN name (stable key) or retroarch_rom path
-			var existingApp models.App
-			err := database.DB.Where("name = ? AND launch_type = 'retroarch'", rom.CN).First(&existingApp).Error
+			existingApp, err := database.DB.App.Query().
+				Where(app.Name(rom.CN), app.LaunchType("retroarch")).
+				Only(ctx)
 			if err != nil {
 				// Also try matching by old EN-based romPath
 				oldRomPath := def.Dir + "/" + rom.EN + ext
-				err = database.DB.Where("retroarch_rom = ?", oldRomPath).First(&existingApp).Error
+				existingApp, err = database.DB.App.Query().Where(app.RetroarchRom(oldRomPath)).Only(ctx)
 			}
 			if err == nil {
 				// 存在 → 更新
-				appData.ID = existingApp.ID
-				appData.CreatedAt = existingApp.CreatedAt
-				database.DB.Save(appData)
-				bindAppToSingleCategory(existingApp.ID, catID)
+				if _, err := existingApp.Update().
+					SetName(rom.CN).
+					SetDescription("街机 - " + rom.CN).
+					SetLaunchType("retroarch").
+					SetRetroarchCore(def.Core).
+					SetRetroarchRom(romPath).
+					SetLaunchParam(rom.CN).
+					SetOrderNum(388).
+					Save(ctx); err != nil {
+					log.Printf("  更新失败 %s: %v", rom.CN, err)
+					continue
+				}
+				bindAppToSingleCategory(ctx, existingApp.ID, catID)
 				updated++
 			} else {
 				// 不存在 → 创建
-				appData.ID = uuid.New().String()
-				appData.CreatedAt = time.Now()
-				database.DB.Create(appData)
-				bindAppToSingleCategory(appData.ID, catID)
+				newApp, err := database.DB.App.Create().
+					SetName(rom.CN).
+					SetDescription("街机 - " + rom.CN).
+					SetLaunchType("retroarch").
+					SetRetroarchCore(def.Core).
+					SetRetroarchRom(romPath).
+					SetLaunchParam(rom.CN).
+					SetOrderNum(388).
+					Save(ctx)
+				if err != nil {
+					log.Printf("  创建失败 %s: %v", rom.CN, err)
+					continue
+				}
+				bindAppToSingleCategory(ctx, newApp.ID, catID)
 				created++
 			}
 		}
@@ -407,33 +416,33 @@ func main() {
 	}
 
 	// 更新版本号
-	database.DB.Exec("UPDATE versions SET version = version + 1 WHERE id = (SELECT id FROM versions LIMIT 1)")
+	if err := services.NewVersionService().IncrementVersion(); err != nil {
+		log.Printf("更新版本号失败: %v", err)
+	}
 
 	fmt.Println("✅ 全部执行完成！")
 }
 
 // ensureSingleCategory 创建/获取唯一分类：街机
 func ensureSingleCategory(name string) (string, error) {
-	var cat models.Category
-	if err := database.DB.Where("name = ?", name).First(&cat).Error; err == nil {
+	ctx := context.Background()
+	if cat, err := database.DB.Category.Query().Where(category.Name(name)).Only(ctx); err == nil {
 		return cat.ID, nil
 	}
 
-	cat = models.Category{
-		ID:       uuid.New().String(),
-		Name:     name,
-		OrderNum: 1,
-	}
-	if err := database.DB.Create(&cat).Error; err != nil {
+	cat, err := database.DB.Category.Create().SetName(name).SetOrderNum(1).Save(ctx)
+	if err != nil {
 		return "", err
 	}
 	return cat.ID, nil
 }
 
 // bindAppToSingleCategory 强制 App 只属于【街机】一个分类（先清空旧分类，再绑定新分类）
-func bindAppToSingleCategory(appID, catID string) {
-	// 先删除该 App 所有旧分类
-	database.DB.Exec("DELETE FROM app_categories WHERE app_id = ?", appID)
-	// 再唯一绑定街机分类
-	database.DB.Exec("INSERT INTO app_categories (app_id, category_id) VALUES (?, ?)", appID, catID)
+func bindAppToSingleCategory(ctx context.Context, appID, catID string) {
+	if _, err := database.DB.App.UpdateOneID(appID).
+		ClearCategories().
+		AddCategoryIDs(catID).
+		Save(ctx); err != nil {
+		log.Printf("  分类绑定失败 appID=%s: %v", appID, err)
+	}
 }

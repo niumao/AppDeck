@@ -3,7 +3,7 @@ package middleware
 import (
 	"appdeck/config"
 	"appdeck/database"
-	"appdeck/models"
+	"context"
 	"net/http"
 	"strings"
 
@@ -82,8 +82,8 @@ func TenantAuthMiddleware(cfg *config.Config) gin.HandlerFunc {
 			return
 		}
 
-		var tenant models.Tenant
-		if err := database.DB.Where("id = ?", tenantID).First(&tenant).Error; err != nil {
+		tenant, err := database.DB.Tenant.Get(context.Background(), tenantID)
+		if err != nil {
 			c.JSON(http.StatusForbidden, gin.H{
 				"code":    403,
 				"message": "Account not found",

@@ -1,13 +1,15 @@
 package client
 
 import (
+	"context"
+	"net/http"
+	"strconv"
+	"time"
+
 	"appdeck/config"
 	"appdeck/database"
 	"appdeck/logger"
-	"appdeck/models"
 	"appdeck/services"
-	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -60,6 +62,18 @@ func (h *WebSocketHandler) HandleDeviceConnection(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{
 			"code":    403,
 			"message": "DEVICE_NOT_REGISTERED",
+		})
+		return
+	}
+
+	// Same backstop as DeviceAuthMiddleware: devices that have pinned a public key must
+	// prove possession of the private key before the upgrade is allowed. Verified once
+	// at connect time — the open WS connection itself is the trusted channel afterward,
+	// so individual frames aren't re-signed.
+	if h.registeredDeviceService.HasPublicKey(machineCode) && !verifyWSDeviceSignature(c, h.registeredDeviceService, machineCode) {
+		c.JSON(http.StatusForbidden, gin.H{
+			"code":    403,
+			"message": "INVALID_DEVICE_SIGNATURE",
 		})
 		return
 	}
@@ -179,9 +193,8 @@ func (h *WebSocketHandler) HandleDeviceConnection(c *gin.Context) {
 				"server_ts":              time.Now().Unix(),
 			}
 			// Generate fresh token for reconnecting client
-			var user models.User
-			if database.DB.Where("id = ?", device.BoundUserID).First(&user).Error == nil {
-				if token, err := h.authService.GenerateToken(&user); err == nil {
+			if user, err := database.DB.User.Get(context.Background(), device.BoundUserID); err == nil {
+				if token, err := h.authService.GenerateToken(user); err == nil {
 					msg["token"] = token
 				}
 			}
@@ -273,6 +286,25 @@ func (h *WebSocketHandler) HandleDeviceConnection(c *gin.Context) {
 	}
 }
 
+// verifyWSDeviceSignature reads the X-Device-Timestamp / X-Device-Signature headers off the
+// upgrade request and checks them against machineCode's pinned public key. Mirrors
+// middleware.verifyDeviceSignature; duplicated rather than shared because services stays
+// gin-free and this handler already duplicates the IsDeviceAllowed backstop the same way.
+func verifyWSDeviceSignature(c *gin.Context, deviceService *services.RegisteredDeviceService, machineCode string) bool {
+	timestampStr := c.GetHeader("X-Device-Timestamp")
+	signature := c.GetHeader("X-Device-Signature")
+	if timestampStr == "" || signature == "" {
+		return false
+	}
+
+	timestamp, err := strconv.ParseInt(timestampStr, 10, 64)
+	if err != nil {
+		return false
+	}
+
+	return deviceService.VerifySignature(machineCode, timestamp, signature)
+}
+
 // handleClientMessage 处理客户端消息
 func (h *WebSocketHandler) handleClientMessage(hostID, machineCode string, msg map[string]interface{}) {
 	msgType, ok := msg["type"].(string)
@@ -332,7 +364,7 @@ func (h *WebSocketHandler) handleClientMessage(hostID, machineCode string, msg m
 			if err == nil && session != nil {
 				sessionID = session.ID
 				// Get user balance before ending session
-				balanceCents = session.User.BalanceCents
+				balanceCents = session.Edges.User.BalanceCents
 			}
 		}
 
@@ -355,7 +387,7 @@ func (h *WebSocketHandler) handleClientMessage(hostID, machineCode string, msg m
 			if err == nil && session != nil {
 				durationSec = session.DurationSec
 				totalCost = session.TotalCost
-				balanceCents = session.User.BalanceCents
+				balanceCents = session.Edges.User.BalanceCents
 			}
 		}
 
