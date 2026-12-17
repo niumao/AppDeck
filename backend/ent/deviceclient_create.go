@@ -79,20 +79,6 @@ func (_c *DeviceClientCreate) SetNillableMachineID(v *string) *DeviceClientCreat
 	return _c
 }
 
-// SetHostID sets the "host_id" field.
-func (_c *DeviceClientCreate) SetHostID(v string) *DeviceClientCreate {
-	_c.mutation.SetHostID(v)
-	return _c
-}
-
-// SetNillableHostID sets the "host_id" field if the given value is not nil.
-func (_c *DeviceClientCreate) SetNillableHostID(v *string) *DeviceClientCreate {
-	if v != nil {
-		_c.SetHostID(*v)
-	}
-	return _c
-}
-
 // SetMachineCode sets the "machine_code" field.
 func (_c *DeviceClientCreate) SetMachineCode(v string) *DeviceClientCreate {
 	_c.mutation.SetMachineCode(v)
@@ -283,11 +269,6 @@ func (_c *DeviceClientCreate) check() error {
 			return &ValidationError{Name: "machine_id", err: fmt.Errorf(`ent: validator failed for field "DeviceClient.machine_id": %w`, err)}
 		}
 	}
-	if v, ok := _c.mutation.HostID(); ok {
-		if err := deviceclient.HostIDValidator(v); err != nil {
-			return &ValidationError{Name: "host_id", err: fmt.Errorf(`ent: validator failed for field "DeviceClient.host_id": %w`, err)}
-		}
-	}
 	if v, ok := _c.mutation.MachineCode(); ok {
 		if err := deviceclient.MachineCodeValidator(v); err != nil {
 			return &ValidationError{Name: "machine_code", err: fmt.Errorf(`ent: validator failed for field "DeviceClient.machine_code": %w`, err)}
@@ -365,10 +346,6 @@ func (_c *DeviceClientCreate) createSpec() (*DeviceClient, *sqlgraph.CreateSpec)
 	if value, ok := _c.mutation.MachineID(); ok {
 		_spec.SetField(deviceclient.FieldMachineID, field.TypeString, value)
 		_node.MachineID = value
-	}
-	if value, ok := _c.mutation.HostID(); ok {
-		_spec.SetField(deviceclient.FieldHostID, field.TypeString, value)
-		_node.HostID = value
 	}
 	if value, ok := _c.mutation.MachineCode(); ok {
 		_spec.SetField(deviceclient.FieldMachineCode, field.TypeString, value)
@@ -527,24 +504,6 @@ func (u *DeviceClientUpsert) UpdateMachineID() *DeviceClientUpsert {
 // ClearMachineID clears the value of the "machine_id" field.
 func (u *DeviceClientUpsert) ClearMachineID() *DeviceClientUpsert {
 	u.SetNull(deviceclient.FieldMachineID)
-	return u
-}
-
-// SetHostID sets the "host_id" field.
-func (u *DeviceClientUpsert) SetHostID(v string) *DeviceClientUpsert {
-	u.Set(deviceclient.FieldHostID, v)
-	return u
-}
-
-// UpdateHostID sets the "host_id" field to the value that was provided on create.
-func (u *DeviceClientUpsert) UpdateHostID() *DeviceClientUpsert {
-	u.SetExcluded(deviceclient.FieldHostID)
-	return u
-}
-
-// ClearHostID clears the value of the "host_id" field.
-func (u *DeviceClientUpsert) ClearHostID() *DeviceClientUpsert {
-	u.SetNull(deviceclient.FieldHostID)
 	return u
 }
 
@@ -767,27 +726,6 @@ func (u *DeviceClientUpsertOne) UpdateMachineID() *DeviceClientUpsertOne {
 func (u *DeviceClientUpsertOne) ClearMachineID() *DeviceClientUpsertOne {
 	return u.Update(func(s *DeviceClientUpsert) {
 		s.ClearMachineID()
-	})
-}
-
-// SetHostID sets the "host_id" field.
-func (u *DeviceClientUpsertOne) SetHostID(v string) *DeviceClientUpsertOne {
-	return u.Update(func(s *DeviceClientUpsert) {
-		s.SetHostID(v)
-	})
-}
-
-// UpdateHostID sets the "host_id" field to the value that was provided on create.
-func (u *DeviceClientUpsertOne) UpdateHostID() *DeviceClientUpsertOne {
-	return u.Update(func(s *DeviceClientUpsert) {
-		s.UpdateHostID()
-	})
-}
-
-// ClearHostID clears the value of the "host_id" field.
-func (u *DeviceClientUpsertOne) ClearHostID() *DeviceClientUpsertOne {
-	return u.Update(func(s *DeviceClientUpsert) {
-		s.ClearHostID()
 	})
 }
 
@@ -1195,27 +1133,6 @@ func (u *DeviceClientUpsertBulk) UpdateMachineID() *DeviceClientUpsertBulk {
 func (u *DeviceClientUpsertBulk) ClearMachineID() *DeviceClientUpsertBulk {
 	return u.Update(func(s *DeviceClientUpsert) {
 		s.ClearMachineID()
-	})
-}
-
-// SetHostID sets the "host_id" field.
-func (u *DeviceClientUpsertBulk) SetHostID(v string) *DeviceClientUpsertBulk {
-	return u.Update(func(s *DeviceClientUpsert) {
-		s.SetHostID(v)
-	})
-}
-
-// UpdateHostID sets the "host_id" field to the value that was provided on create.
-func (u *DeviceClientUpsertBulk) UpdateHostID() *DeviceClientUpsertBulk {
-	return u.Update(func(s *DeviceClientUpsert) {
-		s.UpdateHostID()
-	})
-}
-
-// ClearHostID clears the value of the "host_id" field.
-func (u *DeviceClientUpsertBulk) ClearHostID() *DeviceClientUpsertBulk {
-	return u.Update(func(s *DeviceClientUpsert) {
-		s.ClearHostID()
 	})
 }
 

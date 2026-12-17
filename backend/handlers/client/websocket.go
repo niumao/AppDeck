@@ -45,14 +45,16 @@ func NewWebSocketHandler(cfg *config.Config) *WebSocketHandler {
 
 // HandleDeviceConnection WebSocket 设备连接处理 (CLT_WS)
 // GET /api/v1/ws/device?host_id={hostId}&machine_code={machineCode}
+// host_id is accepted for backward compatibility with already-deployed clients but is
+// metadata only now — machine_code (unique, signature-verified) is the device's identity.
 func (h *WebSocketHandler) HandleDeviceConnection(c *gin.Context) {
 	hostID := c.Query("host_id")
 	machineCode := c.Query("machine_code")
 
-	if hostID == "" || machineCode == "" {
+	if machineCode == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    400,
-			"message": "Missing host_id or machine_code",
+			"message": "Missing machine_code",
 		})
 		return
 	}
@@ -90,53 +92,53 @@ func (h *WebSocketHandler) HandleDeviceConnection(c *gin.Context) {
 	// 获取客户端 IP 地址
 	clientIP := c.ClientIP()
 
-	// 注册设备（临时使用 hostID 作为设备名）
+	// 注册设备（hostID 仅作为元数据保留，不参与设备身份标识）
 	h.deviceStateService.RegisterDevice(hostID, machineCode, hostID, clientIP, conn)
 
 	// Check if this is a reconnect within grace period
-	if h.deviceStateService.CancelGraceTimer(hostID, machineCode) {
-		logger.Info("ws", "Device reconnected within grace period: hostID=%s, machineCode=%s", hostID, machineCode)
+	if h.deviceStateService.CancelGraceTimer(machineCode) {
+		logger.Info("ws", "Device reconnected within grace period: machineCode=%s", machineCode)
 	}
 
 	// Cleanup on disconnect
 	defer func() {
 		// If this connection was replaced by a newer one (RegisterDevice closed us),
 		// skip all cleanup — the new goroutine owns the device now.
-		if !h.deviceStateService.IsCurrentConn(hostID, machineCode, conn) {
-			logger.Debug("ws", "Connection superseded, skipping cleanup: hostID=%s, machineCode=%s", hostID, machineCode)
+		if !h.deviceStateService.IsCurrentConn(machineCode, conn) {
+			logger.Debug("ws", "Connection superseded, skipping cleanup: machineCode=%s", machineCode)
 			return
 		}
 
-		device, err := h.deviceStateService.GetDevice(hostID, machineCode)
+		device, err := h.deviceStateService.GetDevice(machineCode)
 		if err != nil {
-			h.deviceStateService.RemoveDevice(hostID, machineCode)
+			h.deviceStateService.RemoveDevice(machineCode)
 			return
 		}
 
 		// Explicit disconnect (admin/H5 quit) — sessions already ended, just clean up
 		if device.ExplicitDisconnect {
-			logger.Info("ws", "Explicit disconnect, cleaning up device=%s:%s", hostID, machineCode)
-			h.deviceStateService.RemoveDevice(hostID, machineCode)
+			logger.Info("ws", "Explicit disconnect, cleaning up device=%s", machineCode)
+			h.deviceStateService.RemoveDevice(machineCode)
 			return
 		}
 
 		if device.BoundUserID != "" {
 			// Unexpected disconnect — start 90s grace period
-			logger.Info("ws", "WebSocket disconnected, starting 90s grace period for user=%s, device=%s:%s",
-				device.BoundUserID, hostID, machineCode)
+			logger.Info("ws", "WebSocket disconnected, starting 90s grace period for user=%s, device=%s",
+				device.BoundUserID, machineCode)
 
-			h.deviceStateService.MarkDisconnected(hostID, machineCode, 90*time.Second, func() {
+			h.deviceStateService.MarkDisconnected(machineCode, 90*time.Second, func() {
 				// This runs after 90s if client doesn't reconnect
-				logger.Info("ws", "Grace period expired, ending sessions for device=%s:%s", hostID, machineCode)
-				err := h.sessionService.EndSessionsByDevice(hostID, machineCode, "ws_disconnect")
+				logger.Info("ws", "Grace period expired, ending sessions for device=%s", machineCode)
+				err := h.sessionService.EndSessionsByDevice(machineCode, "ws_disconnect")
 				if err != nil {
 					logger.Error("ws", "Error auto-ending sessions after grace period: %v", err)
 				}
-				h.deviceStateService.RemoveDevice(hostID, machineCode)
+				h.deviceStateService.RemoveDevice(machineCode)
 			})
 		} else {
 			// No bound user, just remove device immediately
-			h.deviceStateService.RemoveDevice(hostID, machineCode)
+			h.deviceStateService.RemoveDevice(machineCode)
 		}
 	}()
 
@@ -161,14 +163,14 @@ func (h *WebSocketHandler) HandleDeviceConnection(c *gin.Context) {
 			}
 
 			// 处理客户端消息
-			h.handleClientMessage(hostID, machineCode, msg)
+			h.handleClientMessage(machineCode, msg)
 		}
 	}()
 
 	// 发送初始状态
-	device, err := h.deviceStateService.GetDevice(hostID, machineCode)
+	device, err := h.deviceStateService.GetDevice(machineCode)
 	freePlay := h.registeredDeviceService.GetFreePlayByMachineCode(machineCode)
-	qrURL := h.authService.GenerateQRURLForDevice(hostID, machineCode)
+	qrURL := h.authService.GenerateQRURLForDevice(machineCode)
 
 	if err == nil && device.BoundUserID != "" && device.ActiveSessionID != "" {
 		// Reconnecting device with active session — send full reconnect state
@@ -206,11 +208,11 @@ func (h *WebSocketHandler) HandleDeviceConnection(c *gin.Context) {
 			} else {
 				msg["plan_unit_seconds"] = 60
 			}
-			h.deviceStateService.SendMessage(hostID, machineCode, "device_state_change", msg)
+			h.deviceStateService.SendMessage(machineCode, "device_state_change", msg)
 		} else {
 			// Session lookup failed — fall back to basic state
 			logger.Warn("ws", "Failed to get reconnect data for session %s: %v", device.ActiveSessionID, reconErr)
-			h.deviceStateService.SendMessage(hostID, machineCode, "device_state_change", gin.H{
+			h.deviceStateService.SendMessage(machineCode, "device_state_change", gin.H{
 				"event":       "state_sync",
 				"state":       string(device.State),
 				"device_name": device.DeviceName,
@@ -222,7 +224,7 @@ func (h *WebSocketHandler) HandleDeviceConnection(c *gin.Context) {
 		}
 	} else {
 		// New connection or no active session - send idle state
-		h.deviceStateService.SendMessage(hostID, machineCode, "device_state_change", gin.H{
+		h.deviceStateService.SendMessage(machineCode, "device_state_change", gin.H{
 			"event":       "connect",
 			"state":       "idle",
 			"device_name": hostID,
@@ -234,11 +236,11 @@ func (h *WebSocketHandler) HandleDeviceConnection(c *gin.Context) {
 	// Push screensaver config
 	screensaverService := services.GetScreensaverService()
 	ssConfig := screensaverService.GetClientScreensaverConfig(machineCode)
-	h.deviceStateService.SendMessage(hostID, machineCode, "screensaver_config", ssConfig)
+	h.deviceStateService.SendMessage(machineCode, "screensaver_config", ssConfig)
 
 	// Push power schedule config
 	if schedule := h.registeredDeviceService.GetScheduleByMachineCode(machineCode); schedule != nil {
-		h.deviceStateService.SendMessage(hostID, machineCode, "power_schedule", gin.H{
+		h.deviceStateService.SendMessage(machineCode, "power_schedule", gin.H{
 			"shutdown_enabled": schedule.ShutdownEnabled,
 			"shutdown_time":    schedule.ShutdownTime,
 			"poweron_enabled":  schedule.PoweronEnabled,
@@ -246,7 +248,7 @@ func (h *WebSocketHandler) HandleDeviceConnection(c *gin.Context) {
 		})
 
 		// Push bypass charge config
-		h.deviceStateService.SendMessage(hostID, machineCode, "bypass_charge", gin.H{
+		h.deviceStateService.SendMessage(machineCode, "bypass_charge", gin.H{
 			"enabled": schedule.BypassChargeEnabled,
 		})
 	}
@@ -256,30 +258,30 @@ func (h *WebSocketHandler) HandleDeviceConnection(c *gin.Context) {
 		select {
 		case <-done:
 			// 连接已关闭
-			logger.Info("ws", "Device disconnected: hostID=%s, machineCode=%s", hostID, machineCode)
+			logger.Info("ws", "Device disconnected: machineCode=%s", machineCode)
 			return
 		case <-pingTicker.C:
 			// If this connection was replaced, stop pinging — the new goroutine handles it
-			if !h.deviceStateService.IsCurrentConn(hostID, machineCode, conn) {
-				logger.Debug("ws", "Connection superseded during ping, exiting: hostID=%s, machineCode=%s", hostID, machineCode)
+			if !h.deviceStateService.IsCurrentConn(machineCode, conn) {
+				logger.Debug("ws", "Connection superseded during ping, exiting: machineCode=%s", machineCode)
 				return
 			}
 			// Server sends ping to client (reversed from old model)
-			if err := h.deviceStateService.SendMessage(hostID, machineCode, "ping", gin.H{}); err != nil {
-				logger.Warn("ws", "Failed to send ping to device %s:%s: %v", hostID, machineCode, err)
+			if err := h.deviceStateService.SendMessage(machineCode, "ping", gin.H{}); err != nil {
+				logger.Warn("ws", "Failed to send ping to device %s: %v", machineCode, err)
 				return
 			}
 			// Increment missed pongs (reset to 0 when pong received)
-			missed := h.deviceStateService.IncrementMissedPongs(hostID, machineCode)
+			missed := h.deviceStateService.IncrementMissedPongs(machineCode)
 			if missed >= 3 {
-				logger.Warn("ws", "Device missed 3 pongs, ending session: hostID=%s, machineCode=%s", hostID, machineCode)
+				logger.Warn("ws", "Device missed 3 pongs, ending session: machineCode=%s", machineCode)
 				// Mark explicit disconnect first so defer block skips grace period
-				h.deviceStateService.MarkExplicitDisconnect(hostID, machineCode)
-				h.deviceStateService.SetActiveSession(hostID, machineCode, "")
-				if err := h.sessionService.EndSessionsByDevice(hostID, machineCode, "connection_lost"); err != nil {
+				h.deviceStateService.MarkExplicitDisconnect(machineCode)
+				h.deviceStateService.SetActiveSession(machineCode, "")
+				if err := h.sessionService.EndSessionsByDevice(machineCode, "connection_lost"); err != nil {
 					logger.Error("ws", "Error ending sessions for unresponsive device: %v", err)
 				}
-				h.deviceStateService.UnbindUser(hostID, machineCode)
+				h.deviceStateService.UnbindUser(machineCode)
 				return
 			}
 		}
@@ -306,7 +308,7 @@ func verifyWSDeviceSignature(c *gin.Context, deviceService *services.RegisteredD
 }
 
 // handleClientMessage 处理客户端消息
-func (h *WebSocketHandler) handleClientMessage(hostID, machineCode string, msg map[string]interface{}) {
+func (h *WebSocketHandler) handleClientMessage(machineCode string, msg map[string]interface{}) {
 	msgType, ok := msg["type"].(string)
 	if !ok {
 		return
@@ -317,17 +319,17 @@ func (h *WebSocketHandler) handleClientMessage(hostID, machineCode string, msg m
 	switch msgType {
 	case "pong":
 		// Client responded to our ping
-		h.deviceStateService.ResetMissedPongs(hostID, machineCode)
+		h.deviceStateService.ResetMissedPongs(machineCode)
 		if data != nil {
 			if bl, ok := data["battery_level"].(float64); ok {
 				chargingState := "unknown"
 				if cs, ok := data["charging_state"].(string); ok {
 					chargingState = cs
 				}
-				h.deviceStateService.UpdateBatteryInfo(hostID, machineCode, int(bl), chargingState)
+				h.deviceStateService.UpdateBatteryInfo(machineCode, int(bl), chargingState)
 			}
 			if dt, ok := data["device_temp"].(float64); ok {
-				h.deviceStateService.UpdateDeviceTemp(hostID, machineCode, dt)
+				h.deviceStateService.UpdateDeviceTemp(machineCode, dt)
 			}
 		}
 
@@ -343,7 +345,7 @@ func (h *WebSocketHandler) handleClientMessage(hostID, machineCode string, msg m
 			}
 		}
 		if deviceName != "" || len(innerIPs) > 0 {
-			h.deviceStateService.UpdateDeviceRegistration(hostID, machineCode, deviceName, innerIPs)
+			h.deviceStateService.UpdateDeviceRegistration(machineCode, deviceName, innerIPs)
 		}
 		// Note: initial state was already sent on connection (lines above).
 		// Do NOT re-send device_state_change here to avoid duplicate messages
@@ -352,7 +354,7 @@ func (h *WebSocketHandler) handleClientMessage(hostID, machineCode string, msg m
 	case "logout":
 		// 用户登出
 		// Get device info to find active session
-		device, err := h.deviceStateService.GetDevice(hostID, machineCode)
+		device, err := h.deviceStateService.GetDevice(machineCode)
 		var sessionID string
 		var durationSec int
 		var totalCost int
@@ -374,11 +376,11 @@ func (h *WebSocketHandler) handleClientMessage(hostID, machineCode string, msg m
 		}
 
 		// Clear ActiveSessionID first so the billing ticker skips this device
-		h.deviceStateService.SetActiveSession(hostID, machineCode, "")
+		h.deviceStateService.SetActiveSession(machineCode, "")
 
 		// End active billing sessions for this device (this also closes app logs)
-		if err := h.sessionService.EndSessionsByDevice(hostID, machineCode, "logout"); err != nil {
-			logger.Error("ws", "Error ending sessions on logout: hostID=%s, machineCode=%s, err=%v", hostID, machineCode, err)
+		if err := h.sessionService.EndSessionsByDevice(machineCode, "logout"); err != nil {
+			logger.Error("ws", "Error ending sessions on logout: machineCode=%s, err=%v", machineCode, err)
 		}
 
 		// Get updated session info after ending
@@ -392,17 +394,17 @@ func (h *WebSocketHandler) handleClientMessage(hostID, machineCode string, msg m
 		}
 
 		// Deactivate the user_clients DB record (set status=0)
-		if err := h.userClientService.DeactivateClientByHostInfo(hostID, machineCode); err != nil {
-			logger.Error("ws", "Error deactivating client on logout: hostID=%s, machineCode=%s, err=%v", hostID, machineCode, err)
+		if err := h.userClientService.DeactivateClientByMachineCode(machineCode); err != nil {
+			logger.Error("ws", "Error deactivating client on logout: machineCode=%s, err=%v", machineCode, err)
 		}
 
 		// Get fresh QR URL and free_play for idle state
 		freePlay := h.registeredDeviceService.GetFreePlayByMachineCode(machineCode)
-		qrURL := h.authService.GenerateQRURLForDevice(hostID, machineCode)
+		qrURL := h.authService.GenerateQRURLForDevice(machineCode)
 
 		// Clear in-memory state
-		h.deviceStateService.UnbindUser(hostID, machineCode)
-		h.deviceStateService.UpdateDeviceState(hostID, machineCode, services.DeviceStateIdle)
+		h.deviceStateService.UnbindUser(machineCode)
+		h.deviceStateService.UpdateDeviceState(machineCode, services.DeviceStateIdle)
 
 		// Send single device_state_change with session_end event
 		sessionSummary := gin.H{
@@ -414,7 +416,7 @@ func (h *WebSocketHandler) handleClientMessage(hostID, machineCode string, msg m
 			sessionSummary["balance_cents"] = balanceCents
 		}
 
-		h.deviceStateService.SendMessage(hostID, machineCode, "device_state_change", gin.H{
+		h.deviceStateService.SendMessage(machineCode, "device_state_change", gin.H{
 			"event":           "session_end",
 			"state":           "idle",
 			"qr_url":          qrURL,
@@ -429,30 +431,30 @@ func (h *WebSocketHandler) handleClientMessage(hostID, machineCode string, msg m
 			logger.Warn("ws", "app_launch missing app_id or app_name")
 			return
 		}
-		device, err := h.deviceStateService.GetDevice(hostID, machineCode)
+		device, err := h.deviceStateService.GetDevice(machineCode)
 		if err != nil || device.ActiveSessionID == "" {
-			logger.Warn("ws", "app_launch: no active session for device %s:%s", hostID, machineCode)
+			logger.Warn("ws", "app_launch: no active session for device %s", machineCode)
 			return
 		}
 		if err := h.appLogService.CreateAppLog(device.ActiveSessionID, appID, appName); err != nil {
 			logger.Error("ws", "app_launch: failed to create app log: %v", err)
 		}
-		h.deviceStateService.SetCurrentApp(hostID, machineCode, appName)
+		h.deviceStateService.SetCurrentApp(machineCode, appName)
 
 	case "app_quit":
 		quitReason, _ := data["quit_reason"].(string)
 		if quitReason == "" {
 			quitReason = "user_quit"
 		}
-		device, err := h.deviceStateService.GetDevice(hostID, machineCode)
+		device, err := h.deviceStateService.GetDevice(machineCode)
 		if err != nil || device.ActiveSessionID == "" {
-			logger.Warn("ws", "app_quit: no active session for device %s:%s", hostID, machineCode)
+			logger.Warn("ws", "app_quit: no active session for device %s", machineCode)
 			return
 		}
 		if err := h.appLogService.EndAppLog(device.ActiveSessionID, quitReason); err != nil {
 			logger.Error("ws", "app_quit: failed to end app log: %v", err)
 		}
-		h.deviceStateService.ClearCurrentApp(hostID, machineCode)
+		h.deviceStateService.ClearCurrentApp(machineCode)
 
 	case "pair_result":
 		hostID, _ := data["host_id"].(string)

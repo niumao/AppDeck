@@ -58,12 +58,6 @@ func (_c *RegisteredDeviceCreate) SetMachineCode(v string) *RegisteredDeviceCrea
 	return _c
 }
 
-// SetHostID sets the "host_id" field.
-func (_c *RegisteredDeviceCreate) SetHostID(v string) *RegisteredDeviceCreate {
-	_c.mutation.SetHostID(v)
-	return _c
-}
-
 // SetDeviceName sets the "device_name" field.
 func (_c *RegisteredDeviceCreate) SetDeviceName(v string) *RegisteredDeviceCreate {
 	_c.mutation.SetDeviceName(v)
@@ -344,14 +338,6 @@ func (_c *RegisteredDeviceCreate) check() error {
 			return &ValidationError{Name: "machine_code", err: fmt.Errorf(`ent: validator failed for field "RegisteredDevice.machine_code": %w`, err)}
 		}
 	}
-	if _, ok := _c.mutation.HostID(); !ok {
-		return &ValidationError{Name: "host_id", err: errors.New(`ent: missing required field "RegisteredDevice.host_id"`)}
-	}
-	if v, ok := _c.mutation.HostID(); ok {
-		if err := registereddevice.HostIDValidator(v); err != nil {
-			return &ValidationError{Name: "host_id", err: fmt.Errorf(`ent: validator failed for field "RegisteredDevice.host_id": %w`, err)}
-		}
-	}
 	if _, ok := _c.mutation.DeviceName(); !ok {
 		return &ValidationError{Name: "device_name", err: errors.New(`ent: missing required field "RegisteredDevice.device_name"`)}
 	}
@@ -455,10 +441,6 @@ func (_c *RegisteredDeviceCreate) createSpec() (*RegisteredDevice, *sqlgraph.Cre
 	if value, ok := _c.mutation.MachineCode(); ok {
 		_spec.SetField(registereddevice.FieldMachineCode, field.TypeString, value)
 		_node.MachineCode = value
-	}
-	if value, ok := _c.mutation.HostID(); ok {
-		_spec.SetField(registereddevice.FieldHostID, field.TypeString, value)
-		_node.HostID = value
 	}
 	if value, ok := _c.mutation.DeviceName(); ok {
 		_spec.SetField(registereddevice.FieldDeviceName, field.TypeString, value)
@@ -594,18 +576,6 @@ func (u *RegisteredDeviceUpsert) SetMachineCode(v string) *RegisteredDeviceUpser
 // UpdateMachineCode sets the "machine_code" field to the value that was provided on create.
 func (u *RegisteredDeviceUpsert) UpdateMachineCode() *RegisteredDeviceUpsert {
 	u.SetExcluded(registereddevice.FieldMachineCode)
-	return u
-}
-
-// SetHostID sets the "host_id" field.
-func (u *RegisteredDeviceUpsert) SetHostID(v string) *RegisteredDeviceUpsert {
-	u.Set(registereddevice.FieldHostID, v)
-	return u
-}
-
-// UpdateHostID sets the "host_id" field to the value that was provided on create.
-func (u *RegisteredDeviceUpsert) UpdateHostID() *RegisteredDeviceUpsert {
-	u.SetExcluded(registereddevice.FieldHostID)
 	return u
 }
 
@@ -859,20 +829,6 @@ func (u *RegisteredDeviceUpsertOne) SetMachineCode(v string) *RegisteredDeviceUp
 func (u *RegisteredDeviceUpsertOne) UpdateMachineCode() *RegisteredDeviceUpsertOne {
 	return u.Update(func(s *RegisteredDeviceUpsert) {
 		s.UpdateMachineCode()
-	})
-}
-
-// SetHostID sets the "host_id" field.
-func (u *RegisteredDeviceUpsertOne) SetHostID(v string) *RegisteredDeviceUpsertOne {
-	return u.Update(func(s *RegisteredDeviceUpsert) {
-		s.SetHostID(v)
-	})
-}
-
-// UpdateHostID sets the "host_id" field to the value that was provided on create.
-func (u *RegisteredDeviceUpsertOne) UpdateHostID() *RegisteredDeviceUpsertOne {
-	return u.Update(func(s *RegisteredDeviceUpsert) {
-		s.UpdateHostID()
 	})
 }
 
@@ -1322,20 +1278,6 @@ func (u *RegisteredDeviceUpsertBulk) SetMachineCode(v string) *RegisteredDeviceU
 func (u *RegisteredDeviceUpsertBulk) UpdateMachineCode() *RegisteredDeviceUpsertBulk {
 	return u.Update(func(s *RegisteredDeviceUpsert) {
 		s.UpdateMachineCode()
-	})
-}
-
-// SetHostID sets the "host_id" field.
-func (u *RegisteredDeviceUpsertBulk) SetHostID(v string) *RegisteredDeviceUpsertBulk {
-	return u.Update(func(s *RegisteredDeviceUpsert) {
-		s.SetHostID(v)
-	})
-}
-
-// UpdateHostID sets the "host_id" field to the value that was provided on create.
-func (u *RegisteredDeviceUpsertBulk) UpdateHostID() *RegisteredDeviceUpsertBulk {
-	return u.Update(func(s *RegisteredDeviceUpsert) {
-		s.UpdateHostID()
 	})
 }
 

@@ -20,8 +20,6 @@ const (
 	FieldUpdatedAt = "updated_at"
 	// FieldMachineCode holds the string denoting the machine_code field in the database.
 	FieldMachineCode = "machine_code"
-	// FieldHostID holds the string denoting the host_id field in the database.
-	FieldHostID = "host_id"
 	// FieldDeviceName holds the string denoting the device_name field in the database.
 	FieldDeviceName = "device_name"
 	// FieldStatus holds the string denoting the status field in the database.
@@ -65,7 +63,6 @@ var Columns = []string{
 	FieldCreatedAt,
 	FieldUpdatedAt,
 	FieldMachineCode,
-	FieldHostID,
 	FieldDeviceName,
 	FieldStatus,
 	FieldIP,
@@ -99,8 +96,6 @@ var (
 	UpdateDefaultUpdatedAt func() time.Time
 	// MachineCodeValidator is a validator for the "machine_code" field. It is called by the builders before save.
 	MachineCodeValidator func(string) error
-	// HostIDValidator is a validator for the "host_id" field. It is called by the builders before save.
-	HostIDValidator func(string) error
 	// DefaultDeviceName holds the default value on creation for the "device_name" field.
 	DefaultDeviceName string
 	// DeviceNameValidator is a validator for the "device_name" field. It is called by the builders before save.
@@ -154,11 +149,6 @@ func ByUpdatedAt(opts ...sql.OrderTermOption) OrderOption {
 // ByMachineCode orders the results by the machine_code field.
 func ByMachineCode(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldMachineCode, opts...).ToFunc()
-}
-
-// ByHostID orders the results by the host_id field.
-func ByHostID(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldHostID, opts...).ToFunc()
 }
 
 // ByDeviceName orders the results by the device_name field.

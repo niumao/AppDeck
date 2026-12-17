@@ -33,9 +33,8 @@ func DeviceAuthMiddleware() gin.HandlerFunc {
 		if !deviceService.IsDeviceAllowed(machineCode) {
 			// Auto-register unknown devices as "pending" so they appear
 			// in the admin panel for approval.
-			hostID := c.Query("host_id")
 			ip := c.ClientIP()
-			deviceService.EnsurePendingRecord(machineCode, hostID, ip)
+			deviceService.EnsurePendingRecord(machineCode, ip)
 
 			c.JSON(http.StatusForbidden, gin.H{
 				"code":    403,

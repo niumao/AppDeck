@@ -74,8 +74,8 @@ func (h *DevicesHandler) GetAll(c *gin.Context) {
 		var userClientID *string
 
 		if device.BoundUserID != "" {
-			// 通过 HostID 和 MachineCode 查找 UserClient
-			userClient, err := h.userClientService.GetClientByHostInfo(device.HostID, device.MachineCode)
+			// 通过 MachineCode 查找 UserClient
+			userClient, err := h.userClientService.GetClientByMachineCode(device.MachineCode)
 			if err == nil && userClient != nil {
 				userClientID = &userClient.ID
 				userID = &userClient.UserID
@@ -122,10 +122,9 @@ func (h *DevicesHandler) GetAll(c *gin.Context) {
 
 		// 构建设备项
 		item := map[string]interface{}{
-			"id":               device.HostID + ":" + device.MachineCode, // 组合ID
+			"id":               device.MachineCode,
 			"name":             displayName,
 			"machine_code":     device.MachineCode,
-			"host_id":          device.HostID,
 			"ip":               device.IP,
 			"state":            string(device.State),
 			"battery_level":    device.BatteryLevel,
@@ -246,11 +245,8 @@ func (h *DevicesHandler) GetAll(c *gin.Context) {
 
 // Disconnect 强制断开设备连接 (ADM_DEV_DISCONNECT)
 func (h *DevicesHandler) Disconnect(c *gin.Context) {
-	deviceID := c.Param("id")
-
-	// 解析 deviceID (格式: "hostID:machineCode")
-	hostID, machineCode := parseDeviceID(deviceID)
-	if hostID == "" || machineCode == "" {
+	machineCode := c.Param("id")
+	if machineCode == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    400,
 			"message": "Invalid device ID format",
@@ -260,7 +256,7 @@ func (h *DevicesHandler) Disconnect(c *gin.Context) {
 	}
 
 	// 获取设备信息
-	device, err := h.deviceStateService.GetDevice(hostID, machineCode)
+	device, err := h.deviceStateService.GetDevice(machineCode)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{
 			"code":    404,
@@ -284,23 +280,23 @@ func (h *DevicesHandler) Disconnect(c *gin.Context) {
 	if device.BoundUserID != "" {
 		// Send session_end WS message before closing
 		if device.ActiveSessionID != "" {
-			h.deviceStateService.SendMessage(hostID, machineCode, "session_end", gin.H{
+			h.deviceStateService.SendMessage(machineCode, "session_end", gin.H{
 				"session_id": device.ActiveSessionID,
 				"reason":     "admin_force",
 			})
 		}
 		// Send client_quit WS message
-		h.deviceStateService.SendMessage(hostID, machineCode, "client_quit", gin.H{
+		h.deviceStateService.SendMessage(machineCode, "client_quit", gin.H{
 			"reason": "admin",
 		})
 		// Clear ActiveSessionID first so the billing ticker skips this device
-		h.deviceStateService.SetActiveSession(hostID, machineCode, "")
+		h.deviceStateService.SetActiveSession(machineCode, "")
 		// End sessions immediately
-		h.sessionService.EndSessionsByDevice(hostID, machineCode, "admin_kick")
+		h.sessionService.EndSessionsByDevice(machineCode, "admin_kick")
 	}
 
 	// Mark as explicit so the WS defer block skips grace period
-	h.deviceStateService.MarkExplicitDisconnect(hostID, machineCode)
+	h.deviceStateService.MarkExplicitDisconnect(machineCode)
 
 	// 关闭 WebSocket 连接
 	if device.WSConn != nil {
@@ -318,11 +314,8 @@ func (h *DevicesHandler) Disconnect(c *gin.Context) {
 
 // Reboot 重启设备 (ADM_DEV_REBOOT)
 func (h *DevicesHandler) Reboot(c *gin.Context) {
-	deviceID := c.Param("id")
-
-	// 解析 deviceID (格式: "hostID:machineCode")
-	hostID, machineCode := parseDeviceID(deviceID)
-	if hostID == "" || machineCode == "" {
+	machineCode := c.Param("id")
+	if machineCode == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    400,
 			"message": "Invalid device ID format",
@@ -332,7 +325,7 @@ func (h *DevicesHandler) Reboot(c *gin.Context) {
 	}
 
 	// 获取设备信息
-	device, err := h.deviceStateService.GetDevice(hostID, machineCode)
+	device, err := h.deviceStateService.GetDevice(machineCode)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{
 			"code":    404,
@@ -355,23 +348,23 @@ func (h *DevicesHandler) Reboot(c *gin.Context) {
 	// End active sessions if device has a bound user
 	if device.BoundUserID != "" {
 		if device.ActiveSessionID != "" {
-			h.deviceStateService.SendMessage(hostID, machineCode, "session_end", gin.H{
+			h.deviceStateService.SendMessage(machineCode, "session_end", gin.H{
 				"session_id": device.ActiveSessionID,
 				"reason":     "admin_force",
 			})
 		}
 		// Clear ActiveSessionID first so the billing ticker skips this device
-		h.deviceStateService.SetActiveSession(hostID, machineCode, "")
-		h.sessionService.EndSessionsByDevice(hostID, machineCode, "admin_reboot")
+		h.deviceStateService.SetActiveSession(machineCode, "")
+		h.sessionService.EndSessionsByDevice(machineCode, "admin_reboot")
 	}
 
 	// Send reboot command to device
-	h.deviceStateService.SendMessage(hostID, machineCode, "system_command", gin.H{
+	h.deviceStateService.SendMessage(machineCode, "system_command", gin.H{
 		"action": "reboot",
 	})
 
 	// Mark as explicit so the WS defer block skips grace period
-	h.deviceStateService.MarkExplicitDisconnect(hostID, machineCode)
+	h.deviceStateService.MarkExplicitDisconnect(machineCode)
 
 	// 关闭 WebSocket 连接
 	if device.WSConn != nil {
@@ -389,11 +382,8 @@ func (h *DevicesHandler) Reboot(c *gin.Context) {
 
 // Poweroff 关机设备 (ADM_DEV_POWEROFF)
 func (h *DevicesHandler) Poweroff(c *gin.Context) {
-	deviceID := c.Param("id")
-
-	// 解析 deviceID (格式: "hostID:machineCode")
-	hostID, machineCode := parseDeviceID(deviceID)
-	if hostID == "" || machineCode == "" {
+	machineCode := c.Param("id")
+	if machineCode == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    400,
 			"message": "Invalid device ID format",
@@ -403,7 +393,7 @@ func (h *DevicesHandler) Poweroff(c *gin.Context) {
 	}
 
 	// 获取设备信息
-	device, err := h.deviceStateService.GetDevice(hostID, machineCode)
+	device, err := h.deviceStateService.GetDevice(machineCode)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{
 			"code":    404,
@@ -426,23 +416,23 @@ func (h *DevicesHandler) Poweroff(c *gin.Context) {
 	// End active sessions if device has a bound user
 	if device.BoundUserID != "" {
 		if device.ActiveSessionID != "" {
-			h.deviceStateService.SendMessage(hostID, machineCode, "session_end", gin.H{
+			h.deviceStateService.SendMessage(machineCode, "session_end", gin.H{
 				"session_id": device.ActiveSessionID,
 				"reason":     "admin_force",
 			})
 		}
 		// Clear ActiveSessionID first so the billing ticker skips this device
-		h.deviceStateService.SetActiveSession(hostID, machineCode, "")
-		h.sessionService.EndSessionsByDevice(hostID, machineCode, "admin_poweroff")
+		h.deviceStateService.SetActiveSession(machineCode, "")
+		h.sessionService.EndSessionsByDevice(machineCode, "admin_poweroff")
 	}
 
 	// Send poweroff command to device
-	h.deviceStateService.SendMessage(hostID, machineCode, "system_command", gin.H{
+	h.deviceStateService.SendMessage(machineCode, "system_command", gin.H{
 		"action": "poweroff",
 	})
 
 	// Mark as explicit so the WS defer block skips grace period
-	h.deviceStateService.MarkExplicitDisconnect(hostID, machineCode)
+	h.deviceStateService.MarkExplicitDisconnect(machineCode)
 
 	// 关闭 WebSocket 连接
 	if device.WSConn != nil {
@@ -460,10 +450,8 @@ func (h *DevicesHandler) Poweroff(c *gin.Context) {
 
 // ShellExec executes a shell command on a remote device
 func (h *DevicesHandler) ShellExec(c *gin.Context) {
-	deviceID := c.Param("id")
-
-	hostID, machineCode := parseDeviceID(deviceID)
-	if hostID == "" || machineCode == "" {
+	machineCode := c.Param("id")
+	if machineCode == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    400,
 			"message": "Invalid device ID format",
@@ -472,7 +460,7 @@ func (h *DevicesHandler) ShellExec(c *gin.Context) {
 	}
 
 	// Check device is online
-	device, err := h.deviceStateService.GetDevice(hostID, machineCode)
+	device, err := h.deviceStateService.GetDevice(machineCode)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{
 			"code":    404,
@@ -506,7 +494,7 @@ func (h *DevicesHandler) ShellExec(c *gin.Context) {
 	adminIDStr, _ := adminID.(string)
 
 	// Execute remote command (blocks up to 30s)
-	shellLog, err := h.shellService.ExecuteRemoteCommand(hostID, machineCode, req.Command, adminIDStr)
+	shellLog, err := h.shellService.ExecuteRemoteCommand(machineCode, req.Command, adminIDStr)
 	if err != nil {
 		// Even on timeout/error, shellLog may have useful info
 		if shellLog != nil {
@@ -551,18 +539,14 @@ func (h *DevicesHandler) ShellExec(c *gin.Context) {
 
 // ShellHistory returns shell command history for a device
 func (h *DevicesHandler) ShellHistory(c *gin.Context) {
-	deviceID := c.Param("id")
-
-	hostID, machineCode := parseDeviceID(deviceID)
-	if hostID == "" || machineCode == "" {
+	machineCode := c.Param("id")
+	if machineCode == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    400,
 			"message": "Invalid device ID format",
 		})
 		return
 	}
-
-	_ = hostID // machineCode is what we need for DB query
 
 	limitStr := c.DefaultQuery("limit", "50")
 	offsetStr := c.DefaultQuery("offset", "0")
@@ -596,10 +580,8 @@ func (h *DevicesHandler) ShellHistory(c *gin.Context) {
 
 // Screenshot captures a screenshot from a remote device
 func (h *DevicesHandler) Screenshot(c *gin.Context) {
-	deviceID := c.Param("id")
-
-	hostID, machineCode := parseDeviceID(deviceID)
-	if hostID == "" || machineCode == "" {
+	machineCode := c.Param("id")
+	if machineCode == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    400,
 			"message": "Invalid device ID format",
@@ -607,7 +589,7 @@ func (h *DevicesHandler) Screenshot(c *gin.Context) {
 		return
 	}
 
-	device, err := h.deviceStateService.GetDevice(hostID, machineCode)
+	device, err := h.deviceStateService.GetDevice(machineCode)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{
 			"code":    404,
@@ -629,7 +611,7 @@ func (h *DevicesHandler) Screenshot(c *gin.Context) {
 		display = "phone"
 	}
 
-	result, err := h.screenCaptureService.ExecuteCapture(hostID, machineCode, display)
+	result, err := h.screenCaptureService.ExecuteCapture(machineCode, display)
 	if err != nil {
 		if result != nil && result.Error != "" {
 			c.JSON(http.StatusOK, gin.H{
@@ -655,14 +637,4 @@ func (h *DevicesHandler) Screenshot(c *gin.Context) {
 			"height":       result.Height,
 		},
 	})
-}
-
-// 辅助函数：解析设备 ID
-func parseDeviceID(deviceID string) (string, string) {
-	// 格式: "hostID:machineCode"
-	parts := strings.Split(deviceID, ":")
-	if len(parts) == 2 {
-		return parts[0], parts[1]
-	}
-	return "", ""
 }

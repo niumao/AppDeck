@@ -63,27 +63,26 @@ func (h *AuthHandler) GetQRCode(c *gin.Context) {
 }
 
 // GetOAQRCode 获取公众号参数二维码
-// GET /api/v1/auth/oa-qrcode?host_id=xxx&machine_code=xxx
+// GET /api/v1/auth/oa-qrcode?machine_code=xxx
 func (h *AuthHandler) GetOAQRCode(c *gin.Context) {
-	hostID := c.Query("host_id")
 	machineCode := c.Query("machine_code")
 
 	// Validate required parameters
-	if hostID == "" || machineCode == "" {
+	if machineCode == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    400,
-			"message": "Missing host_id or machine_code",
+			"message": "Missing machine_code",
 			"data":    nil,
 		})
 		return
 	}
 
-	// Create scene string: "bind:{host_id}:{machine_code}:{timestamp}"
+	// Create scene string: "bind:{machine_code}:{timestamp}"
 	ts := c.Query("ts")
 	if ts == "" {
 		ts = fmt.Sprintf("%d", time.Now().Unix()) // fallback for old clients
 	}
-	sceneStr := fmt.Sprintf("bind:%s:%s:%s", hostID, machineCode, ts)
+	sceneStr := fmt.Sprintf("bind:%s:%s", machineCode, ts)
 
 	// Get OA service
 	oaService := services.GetWeChatOAService()
@@ -367,12 +366,11 @@ func (h *AuthHandler) GetBalance(c *gin.Context) {
 }
 
 // GetDeviceStatus returns the current status of a device (idle/in_use/offline/in_use_by_self)
-// GET /api/v1/auth/device-status?host_id=X&machine_code=Y
+// GET /api/v1/auth/device-status?machine_code=Y
 func (h *AuthHandler) GetDeviceStatus(c *gin.Context) {
-	hostID := c.Query("host_id")
 	machineCode := c.Query("machine_code")
-	if hostID == "" || machineCode == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "Missing host_id or machine_code"})
+	if machineCode == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "Missing machine_code"})
 		return
 	}
 
@@ -388,7 +386,7 @@ func (h *AuthHandler) GetDeviceStatus(c *gin.Context) {
 	adminDeviceName := services.GetRegisteredDeviceService().GetDeviceName(machineCode)
 
 	deviceStateService := services.GetDeviceStateService()
-	device, err := deviceStateService.GetDevice(hostID, machineCode)
+	device, err := deviceStateService.GetDevice(machineCode)
 	if err != nil {
 		// Device not in memory — offline or not registered
 		c.JSON(http.StatusOK, gin.H{
@@ -413,7 +411,7 @@ func (h *AuthHandler) GetDeviceStatus(c *gin.Context) {
 			responseData["status"] = "in_use_by_self"
 			// Include client_id so H5 can call quit
 			userClientService := services.NewUserClientService()
-			client, err := userClientService.GetClientByHostInfo(hostID, machineCode)
+			client, err := userClientService.GetClientByMachineCode(machineCode)
 			if err == nil && client != nil {
 				responseData["client_id"] = client.ID
 			}
@@ -616,8 +614,10 @@ func (h *AuthHandler) GetPromoPlan(c *gin.Context) {
 }
 
 // BindDeviceRequest 绑定设备请求
+// HostID is accepted but ignored -- kept for backward compatibility with
+// already-deployed clients. MachineCode is the device's identity.
 type BindDeviceRequest struct {
-	HostID      string `json:"host_id" binding:"required"`
+	HostID      string `json:"host_id"`
 	MachineCode string `json:"machine_code" binding:"required"`
 }
 
@@ -650,12 +650,12 @@ func (h *AuthHandler) BindDevice(c *gin.Context) {
 	userClientService := services.NewUserClientService()
 
 	// 1. 查找设备 - 先查内存中的在线设备
-	device, err := deviceStateService.GetDevice(req.HostID, req.MachineCode)
+	device, err := deviceStateService.GetDevice(req.MachineCode)
 
 	// 如果内存中没有，尝试从数据库查找（设备可能存在但未连接）
 	if err != nil {
 		// 尝试从数据库查找设备
-		dbClient, dbErr := userClientService.GetClientByHostInfo(req.HostID, req.MachineCode)
+		dbClient, dbErr := userClientService.GetClientByMachineCode(req.MachineCode)
 		if dbErr != nil {
 			// 数据库中也没有，设备真的不存在
 			c.JSON(http.StatusNotFound, gin.H{
@@ -700,8 +700,8 @@ func (h *AuthHandler) BindDevice(c *gin.Context) {
 
 	// 3.1 同一用户重复登录同一设备 — resync device UI and return current session info
 	if device.BoundUserID == userModel.ID && device.ActiveSessionID != "" {
-		log.Printf("Duplicate login: user %s already logged in on device %s:%s (session %s), resyncing UI",
-			userModel.ID, req.HostID, req.MachineCode, device.ActiveSessionID)
+		log.Printf("Duplicate login: user %s already logged in on device %s (session %s), resyncing UI",
+			userModel.ID, req.MachineCode, device.ActiveSessionID)
 
 		// Resend login state to device so WebView recovers if it lost state
 		sessionService := services.NewSessionService()
@@ -717,7 +717,7 @@ func (h *AuthHandler) BindDevice(c *gin.Context) {
 			}
 			registeredDeviceService := services.GetRegisteredDeviceService()
 			freePlay := registeredDeviceService.GetFreePlayByMachineCode(req.MachineCode)
-			deviceStateService.SendMessage(req.HostID, req.MachineCode, "device_state_change", map[string]interface{}{
+			deviceStateService.SendMessage(req.MachineCode, "device_state_change", map[string]interface{}{
 				"event": "login",
 				"state": "logged_in",
 				"user": map[string]interface{}{
@@ -786,7 +786,7 @@ func (h *AuthHandler) BindDevice(c *gin.Context) {
 	}
 
 	// 5. 绑定用户到设备
-	if err := deviceStateService.BindUser(req.HostID, req.MachineCode, userModel.ID); err != nil {
+	if err := deviceStateService.BindUser(req.MachineCode, userModel.ID); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
 			"message": "Failed to bind device",
@@ -795,11 +795,10 @@ func (h *AuthHandler) BindDevice(c *gin.Context) {
 		return
 	}
 
-	// 5.5 创建或更新 UserClient 记录，关联 host_id 和 machine_code
-	clientID, err := userClientService.CreateOrUpdateClientWithHostInfo(
+	// 5.5 创建或更新 UserClient 记录，关联 machine_code
+	clientID, err := userClientService.CreateOrUpdateClientByMachineCode(
 		userModel.ID,
 		device.DeviceName,
-		req.HostID,
 		req.MachineCode,
 	)
 	if err != nil {
@@ -874,7 +873,7 @@ func (h *AuthHandler) BindDevice(c *gin.Context) {
 	if status == "ok" {
 		// Track active session on device
 		if sessionID != "" {
-			deviceStateService.SetActiveSession(req.HostID, req.MachineCode, sessionID)
+			deviceStateService.SetActiveSession(req.MachineCode, sessionID)
 		}
 
 		// Convert plan_unit to plan_unit_seconds
@@ -888,8 +887,8 @@ func (h *AuthHandler) BindDevice(c *gin.Context) {
 		}
 
 		// 余额充足，推送 device_state_change 到客户端
-		deviceStateService.UpdateDeviceState(req.HostID, req.MachineCode, services.DeviceStateLoggedIn)
-		deviceStateService.SendMessage(req.HostID, req.MachineCode, "device_state_change", gin.H{
+		deviceStateService.UpdateDeviceState(req.MachineCode, services.DeviceStateLoggedIn)
+		deviceStateService.SendMessage(req.MachineCode, "device_state_change", gin.H{
 			"event": "login",
 			"state": "logged_in",
 			"user": gin.H{

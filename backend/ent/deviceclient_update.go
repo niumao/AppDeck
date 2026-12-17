@@ -84,26 +84,6 @@ func (_u *DeviceClientUpdate) ClearMachineID() *DeviceClientUpdate {
 	return _u
 }
 
-// SetHostID sets the "host_id" field.
-func (_u *DeviceClientUpdate) SetHostID(v string) *DeviceClientUpdate {
-	_u.mutation.SetHostID(v)
-	return _u
-}
-
-// SetNillableHostID sets the "host_id" field if the given value is not nil.
-func (_u *DeviceClientUpdate) SetNillableHostID(v *string) *DeviceClientUpdate {
-	if v != nil {
-		_u.SetHostID(*v)
-	}
-	return _u
-}
-
-// ClearHostID clears the value of the "host_id" field.
-func (_u *DeviceClientUpdate) ClearHostID() *DeviceClientUpdate {
-	_u.mutation.ClearHostID()
-	return _u
-}
-
 // SetMachineCode sets the "machine_code" field.
 func (_u *DeviceClientUpdate) SetMachineCode(v string) *DeviceClientUpdate {
 	_u.mutation.SetMachineCode(v)
@@ -305,11 +285,6 @@ func (_u *DeviceClientUpdate) check() error {
 			return &ValidationError{Name: "machine_id", err: fmt.Errorf(`ent: validator failed for field "DeviceClient.machine_id": %w`, err)}
 		}
 	}
-	if v, ok := _u.mutation.HostID(); ok {
-		if err := deviceclient.HostIDValidator(v); err != nil {
-			return &ValidationError{Name: "host_id", err: fmt.Errorf(`ent: validator failed for field "DeviceClient.host_id": %w`, err)}
-		}
-	}
 	if v, ok := _u.mutation.MachineCode(); ok {
 		if err := deviceclient.MachineCodeValidator(v); err != nil {
 			return &ValidationError{Name: "machine_code", err: fmt.Errorf(`ent: validator failed for field "DeviceClient.machine_code": %w`, err)}
@@ -359,12 +334,6 @@ func (_u *DeviceClientUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if _u.mutation.MachineIDCleared() {
 		_spec.ClearField(deviceclient.FieldMachineID, field.TypeString)
-	}
-	if value, ok := _u.mutation.HostID(); ok {
-		_spec.SetField(deviceclient.FieldHostID, field.TypeString, value)
-	}
-	if _u.mutation.HostIDCleared() {
-		_spec.ClearField(deviceclient.FieldHostID, field.TypeString)
 	}
 	if value, ok := _u.mutation.MachineCode(); ok {
 		_spec.SetField(deviceclient.FieldMachineCode, field.TypeString, value)
@@ -525,26 +494,6 @@ func (_u *DeviceClientUpdateOne) SetNillableMachineID(v *string) *DeviceClientUp
 // ClearMachineID clears the value of the "machine_id" field.
 func (_u *DeviceClientUpdateOne) ClearMachineID() *DeviceClientUpdateOne {
 	_u.mutation.ClearMachineID()
-	return _u
-}
-
-// SetHostID sets the "host_id" field.
-func (_u *DeviceClientUpdateOne) SetHostID(v string) *DeviceClientUpdateOne {
-	_u.mutation.SetHostID(v)
-	return _u
-}
-
-// SetNillableHostID sets the "host_id" field if the given value is not nil.
-func (_u *DeviceClientUpdateOne) SetNillableHostID(v *string) *DeviceClientUpdateOne {
-	if v != nil {
-		_u.SetHostID(*v)
-	}
-	return _u
-}
-
-// ClearHostID clears the value of the "host_id" field.
-func (_u *DeviceClientUpdateOne) ClearHostID() *DeviceClientUpdateOne {
-	_u.mutation.ClearHostID()
 	return _u
 }
 
@@ -762,11 +711,6 @@ func (_u *DeviceClientUpdateOne) check() error {
 			return &ValidationError{Name: "machine_id", err: fmt.Errorf(`ent: validator failed for field "DeviceClient.machine_id": %w`, err)}
 		}
 	}
-	if v, ok := _u.mutation.HostID(); ok {
-		if err := deviceclient.HostIDValidator(v); err != nil {
-			return &ValidationError{Name: "host_id", err: fmt.Errorf(`ent: validator failed for field "DeviceClient.host_id": %w`, err)}
-		}
-	}
 	if v, ok := _u.mutation.MachineCode(); ok {
 		if err := deviceclient.MachineCodeValidator(v); err != nil {
 			return &ValidationError{Name: "machine_code", err: fmt.Errorf(`ent: validator failed for field "DeviceClient.machine_code": %w`, err)}
@@ -833,12 +777,6 @@ func (_u *DeviceClientUpdateOne) sqlSave(ctx context.Context) (_node *DeviceClie
 	}
 	if _u.mutation.MachineIDCleared() {
 		_spec.ClearField(deviceclient.FieldMachineID, field.TypeString)
-	}
-	if value, ok := _u.mutation.HostID(); ok {
-		_spec.SetField(deviceclient.FieldHostID, field.TypeString, value)
-	}
-	if _u.mutation.HostIDCleared() {
-		_spec.ClearField(deviceclient.FieldHostID, field.TypeString)
 	}
 	if value, ok := _u.mutation.MachineCode(); ok {
 		_spec.SetField(deviceclient.FieldMachineCode, field.TypeString, value)

@@ -29,8 +29,6 @@ type DeviceClient struct {
 	Name string `json:"name,omitempty"`
 	// MachineID holds the value of the "machine_id" field.
 	MachineID string `json:"machine_id,omitempty"`
-	// HostID holds the value of the "host_id" field.
-	HostID string `json:"host_id,omitempty"`
 	// MachineCode holds the value of the "machine_code" field.
 	MachineCode string `json:"machine_code,omitempty"`
 	// DeviceID holds the value of the "device_id" field.
@@ -89,7 +87,7 @@ func (*DeviceClient) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case deviceclient.FieldStatus:
 			values[i] = new(sql.NullInt64)
-		case deviceclient.FieldID, deviceclient.FieldUserID, deviceclient.FieldName, deviceclient.FieldMachineID, deviceclient.FieldHostID, deviceclient.FieldMachineCode, deviceclient.FieldDeviceID, deviceclient.FieldPlanID, deviceclient.FieldSteamID:
+		case deviceclient.FieldID, deviceclient.FieldUserID, deviceclient.FieldName, deviceclient.FieldMachineID, deviceclient.FieldMachineCode, deviceclient.FieldDeviceID, deviceclient.FieldPlanID, deviceclient.FieldSteamID:
 			values[i] = new(sql.NullString)
 		case deviceclient.FieldCreatedAt, deviceclient.FieldUpdatedAt, deviceclient.FieldLastActiveAt:
 			values[i] = new(sql.NullTime)
@@ -143,12 +141,6 @@ func (_m *DeviceClient) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field machine_id", values[i])
 			} else if value.Valid {
 				_m.MachineID = value.String
-			}
-		case deviceclient.FieldHostID:
-			if value, ok := values[i].(*sql.NullString); !ok {
-				return fmt.Errorf("unexpected type %T for field host_id", values[i])
-			} else if value.Valid {
-				_m.HostID = value.String
 			}
 		case deviceclient.FieldMachineCode:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -248,9 +240,6 @@ func (_m *DeviceClient) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("machine_id=")
 	builder.WriteString(_m.MachineID)
-	builder.WriteString(", ")
-	builder.WriteString("host_id=")
-	builder.WriteString(_m.HostID)
 	builder.WriteString(", ")
 	builder.WriteString("machine_code=")
 	builder.WriteString(_m.MachineCode)

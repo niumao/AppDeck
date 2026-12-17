@@ -24,8 +24,6 @@ const (
 	FieldName = "name"
 	// FieldMachineID holds the string denoting the machine_id field in the database.
 	FieldMachineID = "machine_id"
-	// FieldHostID holds the string denoting the host_id field in the database.
-	FieldHostID = "host_id"
 	// FieldMachineCode holds the string denoting the machine_code field in the database.
 	FieldMachineCode = "machine_code"
 	// FieldDeviceID holds the string denoting the device_id field in the database.
@@ -68,7 +66,6 @@ var Columns = []string{
 	FieldUserID,
 	FieldName,
 	FieldMachineID,
-	FieldHostID,
 	FieldMachineCode,
 	FieldDeviceID,
 	FieldPlanID,
@@ -100,8 +97,6 @@ var (
 	NameValidator func(string) error
 	// MachineIDValidator is a validator for the "machine_id" field. It is called by the builders before save.
 	MachineIDValidator func(string) error
-	// HostIDValidator is a validator for the "host_id" field. It is called by the builders before save.
-	HostIDValidator func(string) error
 	// MachineCodeValidator is a validator for the "machine_code" field. It is called by the builders before save.
 	MachineCodeValidator func(string) error
 	// DeviceIDValidator is a validator for the "device_id" field. It is called by the builders before save.
@@ -147,11 +142,6 @@ func ByName(opts ...sql.OrderTermOption) OrderOption {
 // ByMachineID orders the results by the machine_id field.
 func ByMachineID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldMachineID, opts...).ToFunc()
-}
-
-// ByHostID orders the results by the host_id field.
-func ByHostID(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldHostID, opts...).ToFunc()
 }
 
 // ByMachineCode orders the results by the machine_code field.

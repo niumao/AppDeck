@@ -80,11 +80,6 @@ func MachineCode(v string) predicate.RegisteredDevice {
 	return predicate.RegisteredDevice(sql.FieldEQ(FieldMachineCode, v))
 }
 
-// HostID applies equality check predicate on the "host_id" field. It's identical to HostIDEQ.
-func HostID(v string) predicate.RegisteredDevice {
-	return predicate.RegisteredDevice(sql.FieldEQ(FieldHostID, v))
-}
-
 // DeviceName applies equality check predicate on the "device_name" field. It's identical to DeviceNameEQ.
 func DeviceName(v string) predicate.RegisteredDevice {
 	return predicate.RegisteredDevice(sql.FieldEQ(FieldDeviceName, v))
@@ -288,71 +283,6 @@ func MachineCodeEqualFold(v string) predicate.RegisteredDevice {
 // MachineCodeContainsFold applies the ContainsFold predicate on the "machine_code" field.
 func MachineCodeContainsFold(v string) predicate.RegisteredDevice {
 	return predicate.RegisteredDevice(sql.FieldContainsFold(FieldMachineCode, v))
-}
-
-// HostIDEQ applies the EQ predicate on the "host_id" field.
-func HostIDEQ(v string) predicate.RegisteredDevice {
-	return predicate.RegisteredDevice(sql.FieldEQ(FieldHostID, v))
-}
-
-// HostIDNEQ applies the NEQ predicate on the "host_id" field.
-func HostIDNEQ(v string) predicate.RegisteredDevice {
-	return predicate.RegisteredDevice(sql.FieldNEQ(FieldHostID, v))
-}
-
-// HostIDIn applies the In predicate on the "host_id" field.
-func HostIDIn(vs ...string) predicate.RegisteredDevice {
-	return predicate.RegisteredDevice(sql.FieldIn(FieldHostID, vs...))
-}
-
-// HostIDNotIn applies the NotIn predicate on the "host_id" field.
-func HostIDNotIn(vs ...string) predicate.RegisteredDevice {
-	return predicate.RegisteredDevice(sql.FieldNotIn(FieldHostID, vs...))
-}
-
-// HostIDGT applies the GT predicate on the "host_id" field.
-func HostIDGT(v string) predicate.RegisteredDevice {
-	return predicate.RegisteredDevice(sql.FieldGT(FieldHostID, v))
-}
-
-// HostIDGTE applies the GTE predicate on the "host_id" field.
-func HostIDGTE(v string) predicate.RegisteredDevice {
-	return predicate.RegisteredDevice(sql.FieldGTE(FieldHostID, v))
-}
-
-// HostIDLT applies the LT predicate on the "host_id" field.
-func HostIDLT(v string) predicate.RegisteredDevice {
-	return predicate.RegisteredDevice(sql.FieldLT(FieldHostID, v))
-}
-
-// HostIDLTE applies the LTE predicate on the "host_id" field.
-func HostIDLTE(v string) predicate.RegisteredDevice {
-	return predicate.RegisteredDevice(sql.FieldLTE(FieldHostID, v))
-}
-
-// HostIDContains applies the Contains predicate on the "host_id" field.
-func HostIDContains(v string) predicate.RegisteredDevice {
-	return predicate.RegisteredDevice(sql.FieldContains(FieldHostID, v))
-}
-
-// HostIDHasPrefix applies the HasPrefix predicate on the "host_id" field.
-func HostIDHasPrefix(v string) predicate.RegisteredDevice {
-	return predicate.RegisteredDevice(sql.FieldHasPrefix(FieldHostID, v))
-}
-
-// HostIDHasSuffix applies the HasSuffix predicate on the "host_id" field.
-func HostIDHasSuffix(v string) predicate.RegisteredDevice {
-	return predicate.RegisteredDevice(sql.FieldHasSuffix(FieldHostID, v))
-}
-
-// HostIDEqualFold applies the EqualFold predicate on the "host_id" field.
-func HostIDEqualFold(v string) predicate.RegisteredDevice {
-	return predicate.RegisteredDevice(sql.FieldEqualFold(FieldHostID, v))
-}
-
-// HostIDContainsFold applies the ContainsFold predicate on the "host_id" field.
-func HostIDContainsFold(v string) predicate.RegisteredDevice {
-	return predicate.RegisteredDevice(sql.FieldContainsFold(FieldHostID, v))
 }
 
 // DeviceNameEQ applies the EQ predicate on the "device_name" field.

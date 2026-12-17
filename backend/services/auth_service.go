@@ -176,7 +176,7 @@ func (s *AuthService) ProcessWechatEvent(msg *WechatMessage) error {
 		return nil
 	}
 
-	// Check if this is a parametric bind QR (format: "bind:{host_id}:{machine_code}")
+	// Check if this is a parametric bind QR (format: "bind:{machine_code}")
 	if len(sceneStr) > 5 && sceneStr[:5] == "bind:" {
 		return s.processParametricBind(msg.FromUserName, sceneStr)
 	}
@@ -298,38 +298,37 @@ func (s *AuthService) CleanExpiredSessions() error {
 }
 
 // GenerateQRURLForDevice generates a QR URL for device binding
-func (s *AuthService) GenerateQRURLForDevice(hostID, machineCode string) string {
-	sceneStr := fmt.Sprintf("bind:%s:%s:%d", hostID, machineCode, time.Now().Unix())
+func (s *AuthService) GenerateQRURLForDevice(machineCode string) string {
+	sceneStr := fmt.Sprintf("bind:%s:%d", machineCode, time.Now().Unix())
 	oaService := GetWeChatOAService()
 	if oaService == nil {
 		return ""
 	}
 	qrURL, err := oaService.CreateParametricQR(sceneStr)
 	if err != nil {
-		log.Printf("Failed to create QR URL for device %s:%s: %v", hostID, machineCode, err)
+		log.Printf("Failed to create QR URL for device %s: %v", machineCode, err)
 		return ""
 	}
 	return qrURL
 }
 
 // processParametricBind handles parametric QR bind flow
-// sceneStr format: "bind:{host_id}:{machine_code}" or "bind:{host_id}:{machine_code}:{timestamp}"
+// sceneStr format: "bind:{machine_code}" or "bind:{machine_code}:{timestamp}"
 func (s *AuthService) processParametricBind(openID, sceneStr string) error {
 	ctx := context.Background()
-	// Parse scene string — supports 3-part (legacy) or 4-part (with timestamp)
+	// Parse scene string — supports 2-part (legacy) or 3-part (with timestamp)
 	parts := strings.Split(sceneStr, ":")
-	if len(parts) < 3 || len(parts) > 4 {
+	if len(parts) < 2 || len(parts) > 3 {
 		return fmt.Errorf("invalid bind scene format: %s", sceneStr)
 	}
 
-	hostID := parts[1]
-	machineCode := parts[2]
+	machineCode := parts[1]
 
-	// Validate timestamp if present (4-part format)
-	if len(parts) == 4 {
-		ts, err := strconv.ParseInt(parts[3], 10, 64)
+	// Validate timestamp if present (3-part format)
+	if len(parts) == 3 {
+		ts, err := strconv.ParseInt(parts[2], 10, 64)
 		if err != nil {
-			return fmt.Errorf("invalid bind timestamp: %s", parts[3])
+			return fmt.Errorf("invalid bind timestamp: %s", parts[2])
 		}
 		elapsed := time.Since(time.Unix(ts, 0))
 		if elapsed < 0 {
@@ -347,7 +346,7 @@ func (s *AuthService) processParametricBind(openID, sceneStr string) error {
 		}
 	}
 
-	log.Printf("Processing parametric bind: openID=%s, hostID=%s, machineCode=%s", openID, hostID, machineCode)
+	log.Printf("Processing parametric bind: openID=%s, machineCode=%s", openID, machineCode)
 
 	// Fetch real WeChat user info to get nickname and avatar (same as normal login flow)
 	userInfo, err := s.wechatService.GetUserInfo(openID)
@@ -385,7 +384,7 @@ func (s *AuthService) processParametricBind(openID, sceneStr string) error {
 	userClientService := NewUserClientService()
 
 	// Get device
-	device, err := deviceStateService.GetDevice(hostID, machineCode)
+	device, err := deviceStateService.GetDevice(machineCode)
 	if err != nil {
 		return fmt.Errorf("device not found: %w", err)
 	}
@@ -410,12 +409,12 @@ func (s *AuthService) processParametricBind(openID, sceneStr string) error {
 
 	if user.HasValidBalance() || hasTenantBalance {
 		// Balance > 0: auto-bind device
-		log.Printf("User %s has balance %d, auto-binding to device %s:%s", user.ID, user.GetTotalBalance(), hostID, machineCode)
+		log.Printf("User %s has balance %d, auto-binding to device %s", user.ID, user.GetTotalBalance(), machineCode)
 
 		// If same user already bound with active session, resync device UI and skip re-bind
 		if device.BoundUserID == user.ID && device.ActiveSessionID != "" {
-			log.Printf("Duplicate login: user %s already has active session %s on device %s:%s, resyncing UI",
-				user.ID, device.ActiveSessionID, hostID, machineCode)
+			log.Printf("Duplicate login: user %s already has active session %s on device %s, resyncing UI",
+				user.ID, device.ActiveSessionID, machineCode)
 
 			// Resend login state to device so WebView recovers if it lost state
 			sessionService := NewSessionService()
@@ -430,7 +429,7 @@ func (s *AuthService) processParametricBind(openID, sceneStr string) error {
 					planUnitSeconds = 60
 				}
 				freePlay := GetRegisteredDeviceService().GetFreePlayByMachineCode(machineCode)
-				deviceStateService.SendMessage(hostID, machineCode, "device_state_change", map[string]interface{}{
+				deviceStateService.SendMessage(machineCode, "device_state_change", map[string]interface{}{
 					"event": "login",
 					"state": "logged_in",
 					"user": map[string]interface{}{
@@ -487,7 +486,7 @@ func (s *AuthService) processParametricBind(openID, sceneStr string) error {
 		}
 
 		// Bind user to device
-		if err := deviceStateService.BindUser(hostID, machineCode, user.ID); err != nil {
+		if err := deviceStateService.BindUser(machineCode, user.ID); err != nil {
 			// Device is bound to another user — send feedback via OA message
 			go func() {
 				oaService := GetWeChatOAService()
@@ -503,7 +502,7 @@ func (s *AuthService) processParametricBind(openID, sceneStr string) error {
 		}
 
 		// Create/update UserClient record
-		clientID, err := userClientService.CreateOrUpdateClientWithHostInfo(user.ID, device.DeviceName, hostID, machineCode)
+		clientID, err := userClientService.CreateOrUpdateClientByMachineCode(user.ID, device.DeviceName, machineCode)
 		if err != nil {
 			log.Printf("Warning: Failed to create/update UserClient: %v", err)
 		}
@@ -531,7 +530,7 @@ func (s *AuthService) processParametricBind(openID, sceneStr string) error {
 				otherSessionCount = result.OtherSessionCount
 				otherDeviceNames = result.OtherDeviceNames
 				// Track active session on device
-				deviceStateService.SetActiveSession(hostID, machineCode, sessionID)
+				deviceStateService.SetActiveSession(machineCode, sessionID)
 			}
 		}
 
@@ -547,7 +546,7 @@ func (s *AuthService) processParametricBind(openID, sceneStr string) error {
 		}
 
 		// Update device state and push WS message
-		deviceStateService.UpdateDeviceState(hostID, machineCode, DeviceStateLoggedIn)
+		deviceStateService.UpdateDeviceState(machineCode, DeviceStateLoggedIn)
 
 		// Get both balance pools for combined client countdown
 		var tenantBalanceMinutes int
@@ -557,7 +556,7 @@ func (s *AuthService) processParametricBind(openID, sceneStr string) error {
 			tenantBalanceMinutes = tb
 		}
 
-		if err := deviceStateService.SendMessage(hostID, machineCode, "device_state_change", map[string]interface{}{
+		if err := deviceStateService.SendMessage(machineCode, "device_state_change", map[string]interface{}{
 			"event": "login",
 			"state": "logged_in",
 			"user": map[string]interface{}{
@@ -579,7 +578,7 @@ func (s *AuthService) processParametricBind(openID, sceneStr string) error {
 			"other_device_names":     otherDeviceNames,
 			"server_ts":              time.Now().Unix(),
 		}); err != nil {
-			log.Printf("Warning: Failed to send login WS message to device %s:%s: %v", hostID, machineCode, err)
+			log.Printf("Warning: Failed to send login WS message to device %s: %v", machineCode, err)
 		}
 
 		// Notify sibling devices so they get corrected remaining_seconds and other_session_count
@@ -600,11 +599,10 @@ func (s *AuthService) processParametricBind(openID, sceneStr string) error {
 			timestamp := time.Now().In(loc).Format("2006-01-02 15:04:05")
 
 			message := fmt.Sprintf(
-				"登录成功！\n设备: %s\n时间: %s\n\n<a href=\"%s/h5?host_id=%s&machine_code=%s\">点击查看账户信息</a>",
+				"登录成功！\n设备: %s\n时间: %s\n\n<a href=\"%s/h5?machine_code=%s\">点击查看账户信息</a>",
 				device.DeviceName,
 				timestamp,
 				s.baseURL,
-				hostID,
 				machineCode,
 			)
 			if err := oaService.SendCustomerMessage(openID, message); err != nil {
@@ -612,15 +610,15 @@ func (s *AuthService) processParametricBind(openID, sceneStr string) error {
 			}
 		}()
 
-		log.Printf("Parametric bind success: user=%s device=%s:%s", user.ID, hostID, machineCode)
+		log.Printf("Parametric bind success: user=%s device=%s", user.ID, machineCode)
 	} else {
 		// Balance == 0: send OA recharge link, device stays idle.
 		// User recharges externally then scans again.
-		log.Printf("User %s has zero balance, sending recharge link (device %s:%s stays idle)", user.ID, hostID, machineCode)
+		log.Printf("User %s has zero balance, sending recharge link (device %s stays idle)", user.ID, machineCode)
 
 		oaService := GetWeChatOAService()
 		if oaService != nil {
-			rechargeURL := fmt.Sprintf("%s/h5?host_id=%s&machine_code=%s", s.baseURL, hostID, machineCode)
+			rechargeURL := fmt.Sprintf("%s/h5?machine_code=%s", s.baseURL, machineCode)
 			message := fmt.Sprintf("您的余额不足，请点击下方链接充值后重新扫码登录：\n%s", rechargeURL)
 			go func() {
 				if err := oaService.SendCustomerMessage(openID, message); err != nil {

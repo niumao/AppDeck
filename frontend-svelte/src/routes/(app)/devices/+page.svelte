@@ -596,10 +596,6 @@
 											<p class="text-sm">{maskMachineCode(device.machine_code)}</p>
 										</div>
 										<div>
-											<p class="text-xs text-muted-foreground">{t('devices.hostId')}</p>
-											<p class="text-sm">{device.host_id || '-'}</p>
-										</div>
-										<div>
 											<p class="text-xs text-muted-foreground">{t('devices.ipAddress')}</p>
 											<p class="text-sm">{device.ip || '-'}</p>
 										</div>

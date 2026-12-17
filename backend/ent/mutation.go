@@ -9108,7 +9108,6 @@ type DeviceClientMutation struct {
 	updated_at     *time.Time
 	name           *string
 	machine_id     *string
-	host_id        *string
 	machine_code   *string
 	device_id      *string
 	steam_id       *string
@@ -9420,55 +9419,6 @@ func (m *DeviceClientMutation) MachineIDCleared() bool {
 func (m *DeviceClientMutation) ResetMachineID() {
 	m.machine_id = nil
 	delete(m.clearedFields, deviceclient.FieldMachineID)
-}
-
-// SetHostID sets the "host_id" field.
-func (m *DeviceClientMutation) SetHostID(s string) {
-	m.host_id = &s
-}
-
-// HostID returns the value of the "host_id" field in the mutation.
-func (m *DeviceClientMutation) HostID() (r string, exists bool) {
-	v := m.host_id
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldHostID returns the old "host_id" field's value of the DeviceClient entity.
-// If the DeviceClient object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *DeviceClientMutation) OldHostID(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldHostID is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldHostID requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldHostID: %w", err)
-	}
-	return oldValue.HostID, nil
-}
-
-// ClearHostID clears the value of the "host_id" field.
-func (m *DeviceClientMutation) ClearHostID() {
-	m.host_id = nil
-	m.clearedFields[deviceclient.FieldHostID] = struct{}{}
-}
-
-// HostIDCleared returns if the "host_id" field was cleared in this mutation.
-func (m *DeviceClientMutation) HostIDCleared() bool {
-	_, ok := m.clearedFields[deviceclient.FieldHostID]
-	return ok
-}
-
-// ResetHostID resets all changes to the "host_id" field.
-func (m *DeviceClientMutation) ResetHostID() {
-	m.host_id = nil
-	delete(m.clearedFields, deviceclient.FieldHostID)
 }
 
 // SetMachineCode sets the "machine_code" field.
@@ -9860,7 +9810,7 @@ func (m *DeviceClientMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *DeviceClientMutation) Fields() []string {
-	fields := make([]string, 0, 12)
+	fields := make([]string, 0, 11)
 	if m.created_at != nil {
 		fields = append(fields, deviceclient.FieldCreatedAt)
 	}
@@ -9875,9 +9825,6 @@ func (m *DeviceClientMutation) Fields() []string {
 	}
 	if m.machine_id != nil {
 		fields = append(fields, deviceclient.FieldMachineID)
-	}
-	if m.host_id != nil {
-		fields = append(fields, deviceclient.FieldHostID)
 	}
 	if m.machine_code != nil {
 		fields = append(fields, deviceclient.FieldMachineCode)
@@ -9915,8 +9862,6 @@ func (m *DeviceClientMutation) Field(name string) (ent.Value, bool) {
 		return m.Name()
 	case deviceclient.FieldMachineID:
 		return m.MachineID()
-	case deviceclient.FieldHostID:
-		return m.HostID()
 	case deviceclient.FieldMachineCode:
 		return m.MachineCode()
 	case deviceclient.FieldDeviceID:
@@ -9948,8 +9893,6 @@ func (m *DeviceClientMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldName(ctx)
 	case deviceclient.FieldMachineID:
 		return m.OldMachineID(ctx)
-	case deviceclient.FieldHostID:
-		return m.OldHostID(ctx)
 	case deviceclient.FieldMachineCode:
 		return m.OldMachineCode(ctx)
 	case deviceclient.FieldDeviceID:
@@ -10005,13 +9948,6 @@ func (m *DeviceClientMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetMachineID(v)
-		return nil
-	case deviceclient.FieldHostID:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetHostID(v)
 		return nil
 	case deviceclient.FieldMachineCode:
 		v, ok := value.(string)
@@ -10103,9 +10039,6 @@ func (m *DeviceClientMutation) ClearedFields() []string {
 	if m.FieldCleared(deviceclient.FieldMachineID) {
 		fields = append(fields, deviceclient.FieldMachineID)
 	}
-	if m.FieldCleared(deviceclient.FieldHostID) {
-		fields = append(fields, deviceclient.FieldHostID)
-	}
 	if m.FieldCleared(deviceclient.FieldMachineCode) {
 		fields = append(fields, deviceclient.FieldMachineCode)
 	}
@@ -10137,9 +10070,6 @@ func (m *DeviceClientMutation) ClearField(name string) error {
 	switch name {
 	case deviceclient.FieldMachineID:
 		m.ClearMachineID()
-		return nil
-	case deviceclient.FieldHostID:
-		m.ClearHostID()
 		return nil
 	case deviceclient.FieldMachineCode:
 		m.ClearMachineCode()
@@ -10178,9 +10108,6 @@ func (m *DeviceClientMutation) ResetField(name string) error {
 		return nil
 	case deviceclient.FieldMachineID:
 		m.ResetMachineID()
-		return nil
-	case deviceclient.FieldHostID:
-		m.ResetHostID()
 		return nil
 	case deviceclient.FieldMachineCode:
 		m.ResetMachineCode()
@@ -16027,7 +15954,6 @@ type RegisteredDeviceMutation struct {
 	created_at            *time.Time
 	updated_at            *time.Time
 	machine_code          *string
-	host_id               *string
 	device_name           *string
 	status                *string
 	ip                    *string
@@ -16257,42 +16183,6 @@ func (m *RegisteredDeviceMutation) OldMachineCode(ctx context.Context) (v string
 // ResetMachineCode resets all changes to the "machine_code" field.
 func (m *RegisteredDeviceMutation) ResetMachineCode() {
 	m.machine_code = nil
-}
-
-// SetHostID sets the "host_id" field.
-func (m *RegisteredDeviceMutation) SetHostID(s string) {
-	m.host_id = &s
-}
-
-// HostID returns the value of the "host_id" field in the mutation.
-func (m *RegisteredDeviceMutation) HostID() (r string, exists bool) {
-	v := m.host_id
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldHostID returns the old "host_id" field's value of the RegisteredDevice entity.
-// If the RegisteredDevice object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *RegisteredDeviceMutation) OldHostID(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldHostID is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldHostID requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldHostID: %w", err)
-	}
-	return oldValue.HostID, nil
-}
-
-// ResetHostID resets all changes to the "host_id" field.
-func (m *RegisteredDeviceMutation) ResetHostID() {
-	m.host_id = nil
 }
 
 // SetDeviceName sets the "device_name" field.
@@ -16853,7 +16743,7 @@ func (m *RegisteredDeviceMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *RegisteredDeviceMutation) Fields() []string {
-	fields := make([]string, 0, 16)
+	fields := make([]string, 0, 15)
 	if m.created_at != nil {
 		fields = append(fields, registereddevice.FieldCreatedAt)
 	}
@@ -16862,9 +16752,6 @@ func (m *RegisteredDeviceMutation) Fields() []string {
 	}
 	if m.machine_code != nil {
 		fields = append(fields, registereddevice.FieldMachineCode)
-	}
-	if m.host_id != nil {
-		fields = append(fields, registereddevice.FieldHostID)
 	}
 	if m.device_name != nil {
 		fields = append(fields, registereddevice.FieldDeviceName)
@@ -16916,8 +16803,6 @@ func (m *RegisteredDeviceMutation) Field(name string) (ent.Value, bool) {
 		return m.UpdatedAt()
 	case registereddevice.FieldMachineCode:
 		return m.MachineCode()
-	case registereddevice.FieldHostID:
-		return m.HostID()
 	case registereddevice.FieldDeviceName:
 		return m.DeviceName()
 	case registereddevice.FieldStatus:
@@ -16957,8 +16842,6 @@ func (m *RegisteredDeviceMutation) OldField(ctx context.Context, name string) (e
 		return m.OldUpdatedAt(ctx)
 	case registereddevice.FieldMachineCode:
 		return m.OldMachineCode(ctx)
-	case registereddevice.FieldHostID:
-		return m.OldHostID(ctx)
 	case registereddevice.FieldDeviceName:
 		return m.OldDeviceName(ctx)
 	case registereddevice.FieldStatus:
@@ -17012,13 +16895,6 @@ func (m *RegisteredDeviceMutation) SetField(name string, value ent.Value) error 
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetMachineCode(v)
-		return nil
-	case registereddevice.FieldHostID:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetHostID(v)
 		return nil
 	case registereddevice.FieldDeviceName:
 		v, ok := value.(string)
@@ -17194,9 +17070,6 @@ func (m *RegisteredDeviceMutation) ResetField(name string) error {
 		return nil
 	case registereddevice.FieldMachineCode:
 		m.ResetMachineCode()
-		return nil
-	case registereddevice.FieldHostID:
-		m.ResetHostID()
 		return nil
 	case registereddevice.FieldDeviceName:
 		m.ResetDeviceName()

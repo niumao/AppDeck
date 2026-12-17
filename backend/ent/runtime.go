@@ -621,28 +621,24 @@ func init() {
 	deviceclientDescMachineID := deviceclientFields[2].Descriptor()
 	// deviceclient.MachineIDValidator is a validator for the "machine_id" field. It is called by the builders before save.
 	deviceclient.MachineIDValidator = deviceclientDescMachineID.Validators[0].(func(string) error)
-	// deviceclientDescHostID is the schema descriptor for host_id field.
-	deviceclientDescHostID := deviceclientFields[3].Descriptor()
-	// deviceclient.HostIDValidator is a validator for the "host_id" field. It is called by the builders before save.
-	deviceclient.HostIDValidator = deviceclientDescHostID.Validators[0].(func(string) error)
 	// deviceclientDescMachineCode is the schema descriptor for machine_code field.
-	deviceclientDescMachineCode := deviceclientFields[4].Descriptor()
+	deviceclientDescMachineCode := deviceclientFields[3].Descriptor()
 	// deviceclient.MachineCodeValidator is a validator for the "machine_code" field. It is called by the builders before save.
 	deviceclient.MachineCodeValidator = deviceclientDescMachineCode.Validators[0].(func(string) error)
 	// deviceclientDescDeviceID is the schema descriptor for device_id field.
-	deviceclientDescDeviceID := deviceclientFields[5].Descriptor()
+	deviceclientDescDeviceID := deviceclientFields[4].Descriptor()
 	// deviceclient.DeviceIDValidator is a validator for the "device_id" field. It is called by the builders before save.
 	deviceclient.DeviceIDValidator = deviceclientDescDeviceID.Validators[0].(func(string) error)
 	// deviceclientDescPlanID is the schema descriptor for plan_id field.
-	deviceclientDescPlanID := deviceclientFields[6].Descriptor()
+	deviceclientDescPlanID := deviceclientFields[5].Descriptor()
 	// deviceclient.PlanIDValidator is a validator for the "plan_id" field. It is called by the builders before save.
 	deviceclient.PlanIDValidator = deviceclientDescPlanID.Validators[0].(func(string) error)
 	// deviceclientDescSteamID is the schema descriptor for steam_id field.
-	deviceclientDescSteamID := deviceclientFields[7].Descriptor()
+	deviceclientDescSteamID := deviceclientFields[6].Descriptor()
 	// deviceclient.SteamIDValidator is a validator for the "steam_id" field. It is called by the builders before save.
 	deviceclient.SteamIDValidator = deviceclientDescSteamID.Validators[0].(func(string) error)
 	// deviceclientDescStatus is the schema descriptor for status field.
-	deviceclientDescStatus := deviceclientFields[9].Descriptor()
+	deviceclientDescStatus := deviceclientFields[8].Descriptor()
 	// deviceclient.DefaultStatus holds the default value on creation for the status field.
 	deviceclient.DefaultStatus = deviceclientDescStatus.Default.(int)
 	// deviceclientDescID is the schema descriptor for id field.
@@ -1033,70 +1029,52 @@ func init() {
 			return nil
 		}
 	}()
-	// registereddeviceDescHostID is the schema descriptor for host_id field.
-	registereddeviceDescHostID := registereddeviceFields[1].Descriptor()
-	// registereddevice.HostIDValidator is a validator for the "host_id" field. It is called by the builders before save.
-	registereddevice.HostIDValidator = func() func(string) error {
-		validators := registereddeviceDescHostID.Validators
-		fns := [...]func(string) error{
-			validators[0].(func(string) error),
-			validators[1].(func(string) error),
-		}
-		return func(host_id string) error {
-			for _, fn := range fns {
-				if err := fn(host_id); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-	}()
 	// registereddeviceDescDeviceName is the schema descriptor for device_name field.
-	registereddeviceDescDeviceName := registereddeviceFields[2].Descriptor()
+	registereddeviceDescDeviceName := registereddeviceFields[1].Descriptor()
 	// registereddevice.DefaultDeviceName holds the default value on creation for the device_name field.
 	registereddevice.DefaultDeviceName = registereddeviceDescDeviceName.Default.(string)
 	// registereddevice.DeviceNameValidator is a validator for the "device_name" field. It is called by the builders before save.
 	registereddevice.DeviceNameValidator = registereddeviceDescDeviceName.Validators[0].(func(string) error)
 	// registereddeviceDescStatus is the schema descriptor for status field.
-	registereddeviceDescStatus := registereddeviceFields[3].Descriptor()
+	registereddeviceDescStatus := registereddeviceFields[2].Descriptor()
 	// registereddevice.DefaultStatus holds the default value on creation for the status field.
 	registereddevice.DefaultStatus = registereddeviceDescStatus.Default.(string)
 	// registereddevice.StatusValidator is a validator for the "status" field. It is called by the builders before save.
 	registereddevice.StatusValidator = registereddeviceDescStatus.Validators[0].(func(string) error)
 	// registereddeviceDescIP is the schema descriptor for ip field.
-	registereddeviceDescIP := registereddeviceFields[4].Descriptor()
+	registereddeviceDescIP := registereddeviceFields[3].Descriptor()
 	// registereddevice.IPValidator is a validator for the "ip" field. It is called by the builders before save.
 	registereddevice.IPValidator = registereddeviceDescIP.Validators[0].(func(string) error)
 	// registereddeviceDescShutdownEnabled is the schema descriptor for shutdown_enabled field.
-	registereddeviceDescShutdownEnabled := registereddeviceFields[6].Descriptor()
+	registereddeviceDescShutdownEnabled := registereddeviceFields[5].Descriptor()
 	// registereddevice.DefaultShutdownEnabled holds the default value on creation for the shutdown_enabled field.
 	registereddevice.DefaultShutdownEnabled = registereddeviceDescShutdownEnabled.Default.(bool)
 	// registereddeviceDescShutdownTime is the schema descriptor for shutdown_time field.
-	registereddeviceDescShutdownTime := registereddeviceFields[7].Descriptor()
+	registereddeviceDescShutdownTime := registereddeviceFields[6].Descriptor()
 	// registereddevice.DefaultShutdownTime holds the default value on creation for the shutdown_time field.
 	registereddevice.DefaultShutdownTime = registereddeviceDescShutdownTime.Default.(string)
 	// registereddevice.ShutdownTimeValidator is a validator for the "shutdown_time" field. It is called by the builders before save.
 	registereddevice.ShutdownTimeValidator = registereddeviceDescShutdownTime.Validators[0].(func(string) error)
 	// registereddeviceDescPoweronEnabled is the schema descriptor for poweron_enabled field.
-	registereddeviceDescPoweronEnabled := registereddeviceFields[8].Descriptor()
+	registereddeviceDescPoweronEnabled := registereddeviceFields[7].Descriptor()
 	// registereddevice.DefaultPoweronEnabled holds the default value on creation for the poweron_enabled field.
 	registereddevice.DefaultPoweronEnabled = registereddeviceDescPoweronEnabled.Default.(bool)
 	// registereddeviceDescPoweronTime is the schema descriptor for poweron_time field.
-	registereddeviceDescPoweronTime := registereddeviceFields[9].Descriptor()
+	registereddeviceDescPoweronTime := registereddeviceFields[8].Descriptor()
 	// registereddevice.DefaultPoweronTime holds the default value on creation for the poweron_time field.
 	registereddevice.DefaultPoweronTime = registereddeviceDescPoweronTime.Default.(string)
 	// registereddevice.PoweronTimeValidator is a validator for the "poweron_time" field. It is called by the builders before save.
 	registereddevice.PoweronTimeValidator = registereddeviceDescPoweronTime.Validators[0].(func(string) error)
 	// registereddeviceDescBypassChargeEnabled is the schema descriptor for bypass_charge_enabled field.
-	registereddeviceDescBypassChargeEnabled := registereddeviceFields[10].Descriptor()
+	registereddeviceDescBypassChargeEnabled := registereddeviceFields[9].Descriptor()
 	// registereddevice.DefaultBypassChargeEnabled holds the default value on creation for the bypass_charge_enabled field.
 	registereddevice.DefaultBypassChargeEnabled = registereddeviceDescBypassChargeEnabled.Default.(bool)
 	// registereddeviceDescTenantID is the schema descriptor for tenant_id field.
-	registereddeviceDescTenantID := registereddeviceFields[11].Descriptor()
+	registereddeviceDescTenantID := registereddeviceFields[10].Descriptor()
 	// registereddevice.TenantIDValidator is a validator for the "tenant_id" field. It is called by the builders before save.
 	registereddevice.TenantIDValidator = registereddeviceDescTenantID.Validators[0].(func(string) error)
 	// registereddeviceDescPublicKey is the schema descriptor for public_key field.
-	registereddeviceDescPublicKey := registereddeviceFields[13].Descriptor()
+	registereddeviceDescPublicKey := registereddeviceFields[12].Descriptor()
 	// registereddevice.PublicKeyValidator is a validator for the "public_key" field. It is called by the builders before save.
 	registereddevice.PublicKeyValidator = registereddeviceDescPublicKey.Validators[0].(func(string) error)
 	// registereddeviceDescID is the schema descriptor for id field.

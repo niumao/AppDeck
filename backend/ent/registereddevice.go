@@ -24,8 +24,6 @@ type RegisteredDevice struct {
 	UpdatedAt time.Time `json:"updated_at,omitempty"`
 	// MachineCode holds the value of the "machine_code" field.
 	MachineCode string `json:"machine_code,omitempty"`
-	// HostID holds the value of the "host_id" field.
-	HostID string `json:"host_id,omitempty"`
 	// DeviceName holds the value of the "device_name" field.
 	DeviceName string `json:"device_name,omitempty"`
 	// Status holds the value of the "status" field.
@@ -83,7 +81,7 @@ func (*RegisteredDevice) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case registereddevice.FieldShutdownEnabled, registereddevice.FieldPoweronEnabled, registereddevice.FieldBypassChargeEnabled:
 			values[i] = new(sql.NullBool)
-		case registereddevice.FieldID, registereddevice.FieldMachineCode, registereddevice.FieldHostID, registereddevice.FieldDeviceName, registereddevice.FieldStatus, registereddevice.FieldIP, registereddevice.FieldRemark, registereddevice.FieldShutdownTime, registereddevice.FieldPoweronTime, registereddevice.FieldTenantID, registereddevice.FieldPublicKey:
+		case registereddevice.FieldID, registereddevice.FieldMachineCode, registereddevice.FieldDeviceName, registereddevice.FieldStatus, registereddevice.FieldIP, registereddevice.FieldRemark, registereddevice.FieldShutdownTime, registereddevice.FieldPoweronTime, registereddevice.FieldTenantID, registereddevice.FieldPublicKey:
 			values[i] = new(sql.NullString)
 		case registereddevice.FieldCreatedAt, registereddevice.FieldUpdatedAt, registereddevice.FieldLastAttemptAt:
 			values[i] = new(sql.NullTime)
@@ -125,12 +123,6 @@ func (_m *RegisteredDevice) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field machine_code", values[i])
 			} else if value.Valid {
 				_m.MachineCode = value.String
-			}
-		case registereddevice.FieldHostID:
-			if value, ok := values[i].(*sql.NullString); !ok {
-				return fmt.Errorf("unexpected type %T for field host_id", values[i])
-			} else if value.Valid {
-				_m.HostID = value.String
 			}
 		case registereddevice.FieldDeviceName:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -255,9 +247,6 @@ func (_m *RegisteredDevice) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("machine_code=")
 	builder.WriteString(_m.MachineCode)
-	builder.WriteString(", ")
-	builder.WriteString("host_id=")
-	builder.WriteString(_m.HostID)
 	builder.WriteString(", ")
 	builder.WriteString("device_name=")
 	builder.WriteString(_m.DeviceName)

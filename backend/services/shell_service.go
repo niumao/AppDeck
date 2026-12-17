@@ -39,7 +39,7 @@ func GetShellService() *ShellService {
 	return shellService
 }
 
-func (s *ShellService) ExecuteRemoteCommand(hostID, machineCode, command, adminUser string) (*ent.ShellLog, error) {
+func (s *ShellService) ExecuteRemoteCommand(machineCode, command, adminUser string) (*ent.ShellLog, error) {
 	ctx := context.Background()
 
 	// 1. Create ShellLog record (status=pending)
@@ -72,7 +72,7 @@ func (s *ShellService) ExecuteRemoteCommand(hostID, machineCode, command, adminU
 
 	// 3. Send shell_exec WS message
 	deviceStateService := GetDeviceStateService()
-	sendErr := deviceStateService.SendMessage(hostID, machineCode, "shell_exec", map[string]interface{}{
+	sendErr := deviceStateService.SendMessage(machineCode, "shell_exec", map[string]interface{}{
 		"command_id": shellLog.ID,
 		"command":    command,
 	})

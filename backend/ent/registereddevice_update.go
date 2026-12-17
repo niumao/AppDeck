@@ -49,20 +49,6 @@ func (_u *RegisteredDeviceUpdate) SetNillableMachineCode(v *string) *RegisteredD
 	return _u
 }
 
-// SetHostID sets the "host_id" field.
-func (_u *RegisteredDeviceUpdate) SetHostID(v string) *RegisteredDeviceUpdate {
-	_u.mutation.SetHostID(v)
-	return _u
-}
-
-// SetNillableHostID sets the "host_id" field if the given value is not nil.
-func (_u *RegisteredDeviceUpdate) SetNillableHostID(v *string) *RegisteredDeviceUpdate {
-	if v != nil {
-		_u.SetHostID(*v)
-	}
-	return _u
-}
-
 // SetDeviceName sets the "device_name" field.
 func (_u *RegisteredDeviceUpdate) SetDeviceName(v string) *RegisteredDeviceUpdate {
 	_u.mutation.SetDeviceName(v)
@@ -320,11 +306,6 @@ func (_u *RegisteredDeviceUpdate) check() error {
 			return &ValidationError{Name: "machine_code", err: fmt.Errorf(`ent: validator failed for field "RegisteredDevice.machine_code": %w`, err)}
 		}
 	}
-	if v, ok := _u.mutation.HostID(); ok {
-		if err := registereddevice.HostIDValidator(v); err != nil {
-			return &ValidationError{Name: "host_id", err: fmt.Errorf(`ent: validator failed for field "RegisteredDevice.host_id": %w`, err)}
-		}
-	}
 	if v, ok := _u.mutation.DeviceName(); ok {
 		if err := registereddevice.DeviceNameValidator(v); err != nil {
 			return &ValidationError{Name: "device_name", err: fmt.Errorf(`ent: validator failed for field "RegisteredDevice.device_name": %w`, err)}
@@ -380,9 +361,6 @@ func (_u *RegisteredDeviceUpdate) sqlSave(ctx context.Context) (_node int, err e
 	}
 	if value, ok := _u.mutation.MachineCode(); ok {
 		_spec.SetField(registereddevice.FieldMachineCode, field.TypeString, value)
-	}
-	if value, ok := _u.mutation.HostID(); ok {
-		_spec.SetField(registereddevice.FieldHostID, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.DeviceName(); ok {
 		_spec.SetField(registereddevice.FieldDeviceName, field.TypeString, value)
@@ -494,20 +472,6 @@ func (_u *RegisteredDeviceUpdateOne) SetMachineCode(v string) *RegisteredDeviceU
 func (_u *RegisteredDeviceUpdateOne) SetNillableMachineCode(v *string) *RegisteredDeviceUpdateOne {
 	if v != nil {
 		_u.SetMachineCode(*v)
-	}
-	return _u
-}
-
-// SetHostID sets the "host_id" field.
-func (_u *RegisteredDeviceUpdateOne) SetHostID(v string) *RegisteredDeviceUpdateOne {
-	_u.mutation.SetHostID(v)
-	return _u
-}
-
-// SetNillableHostID sets the "host_id" field if the given value is not nil.
-func (_u *RegisteredDeviceUpdateOne) SetNillableHostID(v *string) *RegisteredDeviceUpdateOne {
-	if v != nil {
-		_u.SetHostID(*v)
 	}
 	return _u
 }
@@ -782,11 +746,6 @@ func (_u *RegisteredDeviceUpdateOne) check() error {
 			return &ValidationError{Name: "machine_code", err: fmt.Errorf(`ent: validator failed for field "RegisteredDevice.machine_code": %w`, err)}
 		}
 	}
-	if v, ok := _u.mutation.HostID(); ok {
-		if err := registereddevice.HostIDValidator(v); err != nil {
-			return &ValidationError{Name: "host_id", err: fmt.Errorf(`ent: validator failed for field "RegisteredDevice.host_id": %w`, err)}
-		}
-	}
 	if v, ok := _u.mutation.DeviceName(); ok {
 		if err := registereddevice.DeviceNameValidator(v); err != nil {
 			return &ValidationError{Name: "device_name", err: fmt.Errorf(`ent: validator failed for field "RegisteredDevice.device_name": %w`, err)}
@@ -859,9 +818,6 @@ func (_u *RegisteredDeviceUpdateOne) sqlSave(ctx context.Context) (_node *Regist
 	}
 	if value, ok := _u.mutation.MachineCode(); ok {
 		_spec.SetField(registereddevice.FieldMachineCode, field.TypeString, value)
-	}
-	if value, ok := _u.mutation.HostID(); ok {
-		_spec.SetField(registereddevice.FieldHostID, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.DeviceName(); ok {
 		_spec.SetField(registereddevice.FieldDeviceName, field.TypeString, value)

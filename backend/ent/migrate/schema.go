@@ -307,7 +307,6 @@ var (
 		{Name: "updated_at", Type: field.TypeTime},
 		{Name: "name", Type: field.TypeString, Size: 100},
 		{Name: "machine_id", Type: field.TypeString, Nullable: true, Size: 100},
-		{Name: "host_id", Type: field.TypeString, Nullable: true, Size: 100},
 		{Name: "machine_code", Type: field.TypeString, Nullable: true, Size: 100},
 		{Name: "device_id", Type: field.TypeString, Nullable: true, Size: 100},
 		{Name: "steam_id", Type: field.TypeString, Nullable: true, Size: 100},
@@ -324,13 +323,13 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "user_clients_users_user",
-				Columns:    []*schema.Column{UserClientsColumns[11]},
+				Columns:    []*schema.Column{UserClientsColumns[10]},
 				RefColumns: []*schema.Column{UsersColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
 			{
 				Symbol:     "user_clients_billing_plans_plan",
-				Columns:    []*schema.Column{UserClientsColumns[12]},
+				Columns:    []*schema.Column{UserClientsColumns[11]},
 				RefColumns: []*schema.Column{BillingPlansColumns[0]},
 				OnDelete:   schema.SetNull,
 			},
@@ -339,7 +338,7 @@ var (
 			{
 				Name:    "deviceclient_user_id",
 				Unique:  false,
-				Columns: []*schema.Column{UserClientsColumns[11]},
+				Columns: []*schema.Column{UserClientsColumns[10]},
 			},
 			{
 				Name:    "deviceclient_machine_id",
@@ -347,29 +346,24 @@ var (
 				Columns: []*schema.Column{UserClientsColumns[4]},
 			},
 			{
-				Name:    "deviceclient_host_id",
+				Name:    "deviceclient_machine_code",
 				Unique:  false,
 				Columns: []*schema.Column{UserClientsColumns[5]},
 			},
 			{
-				Name:    "deviceclient_machine_code",
+				Name:    "deviceclient_device_id",
 				Unique:  false,
 				Columns: []*schema.Column{UserClientsColumns[6]},
 			},
 			{
-				Name:    "deviceclient_device_id",
-				Unique:  false,
-				Columns: []*schema.Column{UserClientsColumns[7]},
-			},
-			{
 				Name:    "deviceclient_plan_id",
 				Unique:  false,
-				Columns: []*schema.Column{UserClientsColumns[12]},
+				Columns: []*schema.Column{UserClientsColumns[11]},
 			},
 			{
 				Name:    "deviceclient_steam_id",
 				Unique:  false,
-				Columns: []*schema.Column{UserClientsColumns[8]},
+				Columns: []*schema.Column{UserClientsColumns[7]},
 			},
 		},
 	}
@@ -560,7 +554,6 @@ var (
 		{Name: "created_at", Type: field.TypeTime},
 		{Name: "updated_at", Type: field.TypeTime},
 		{Name: "machine_code", Type: field.TypeString, Size: 255},
-		{Name: "host_id", Type: field.TypeString, Size: 100},
 		{Name: "device_name", Type: field.TypeString, Size: 255, Default: ""},
 		{Name: "status", Type: field.TypeString, Size: 20, Default: "pending"},
 		{Name: "ip", Type: field.TypeString, Nullable: true, Size: 45},
@@ -582,7 +575,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "registered_devices_tenants_tenant",
-				Columns:    []*schema.Column{RegisteredDevicesColumns[16]},
+				Columns:    []*schema.Column{RegisteredDevicesColumns[15]},
 				RefColumns: []*schema.Column{TenantsColumns[0]},
 				OnDelete:   schema.SetNull,
 			},
@@ -596,17 +589,17 @@ var (
 			{
 				Name:    "registereddevice_status",
 				Unique:  false,
-				Columns: []*schema.Column{RegisteredDevicesColumns[6]},
+				Columns: []*schema.Column{RegisteredDevicesColumns[5]},
 			},
 			{
 				Name:    "registereddevice_tenant_id",
 				Unique:  false,
-				Columns: []*schema.Column{RegisteredDevicesColumns[16]},
+				Columns: []*schema.Column{RegisteredDevicesColumns[15]},
 			},
 			{
 				Name:    "registereddevice_last_attempt_at",
 				Unique:  false,
-				Columns: []*schema.Column{RegisteredDevicesColumns[14]},
+				Columns: []*schema.Column{RegisteredDevicesColumns[13]},
 			},
 		},
 	}

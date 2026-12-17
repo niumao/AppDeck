@@ -20,7 +20,6 @@ func (RegisteredDevice) Mixin() []ent.Mixin {
 func (RegisteredDevice) Fields() []ent.Field {
 	return []ent.Field{
 		field.String("machine_code").MaxLen(255).NotEmpty(),
-		field.String("host_id").MaxLen(100).NotEmpty(),
 		field.String("device_name").MaxLen(255).Default(""),
 		field.String("status").MaxLen(20).Default("pending"),
 		field.String("ip").MaxLen(45).Optional(),

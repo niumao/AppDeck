@@ -990,7 +990,7 @@ func (s *RechargeService) PushBalanceUpdateToActiveDevices(userID string) {
 					fallbackTenantMinutes = tb
 				}
 			}
-			deviceStateService.SendMessage(device.HostID, device.MachineCode, "device_state_change", map[string]interface{}{
+			deviceStateService.SendMessage(device.MachineCode, "device_state_change", map[string]interface{}{
 				"event":                  "balance_correction",
 				"state":                  "logged_in",
 				"balance_cents":          u.BalanceCents + u.BonusBalanceCents,
@@ -1012,7 +1012,7 @@ func (s *RechargeService) PushBalanceUpdateToActiveDevices(userID string) {
 			planUnitSeconds = 60
 		}
 
-		deviceStateService.SendMessage(device.HostID, device.MachineCode, "device_state_change", map[string]interface{}{
+		deviceStateService.SendMessage(device.MachineCode, "device_state_change", map[string]interface{}{
 			"event":                  "balance_correction",
 			"state":                  "logged_in",
 			"balance_cents":          reconnData.BalanceCents,
@@ -1032,6 +1032,6 @@ func (s *RechargeService) PushBalanceUpdateToActiveDevices(userID string) {
 		// pre-recharge timer armed until the next ~60s billing tick catches
 		// up -- otherwise a session can still get force-ended right after
 		// the user paid to extend it.
-		sessionService.scheduleSessionExpiryForDevice(device.HostID, device.MachineCode, device.ActiveSessionID, userID, reconnData.RemainingSeconds)
+		sessionService.scheduleSessionExpiryForDevice(device.MachineCode, device.ActiveSessionID, userID, reconnData.RemainingSeconds)
 	}
 }

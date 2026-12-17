@@ -54,7 +54,7 @@ func (h *UserClientHandler) QuitClient(c *gin.Context) {
 	userID, _ := c.Get("userID")
 	clientID := c.Param("id")
 
-	// Get client info before quitting to extract host_id and machine_code
+	// Get client info before quitting to extract machine_code
 	client, err := h.service.GetClientByID(clientID)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -86,12 +86,12 @@ func (h *UserClientHandler) QuitClient(c *gin.Context) {
 	}
 
 	// Explicit quit from H5: end sessions immediately, then close WS
-	if client.HostID != "" && client.MachineCode != "" {
+	if client.MachineCode != "" {
 		deviceStateService := services.GetDeviceStateService()
 		sessionService := services.NewSessionService()
 
 		// Get device and session info before ending
-		device, devErr := deviceStateService.GetDevice(client.HostID, client.MachineCode)
+		device, devErr := deviceStateService.GetDevice(client.MachineCode)
 		var sessionID string
 		var durationSec int
 		var totalCost int
@@ -107,10 +107,10 @@ func (h *UserClientHandler) QuitClient(c *gin.Context) {
 		}
 
 		// Clear ActiveSessionID first so the billing ticker skips this device
-		deviceStateService.SetActiveSession(client.HostID, client.MachineCode, "")
+		deviceStateService.SetActiveSession(client.MachineCode, "")
 
 		// End sessions immediately (no grace period) - do this FIRST so balance deduction happens
-		sessionService.EndSessionsByDevice(client.HostID, client.MachineCode, "h5_quit")
+		sessionService.EndSessionsByDevice(client.MachineCode, "h5_quit")
 
 		// Get updated session info after ending
 		if sessionID != "" {
@@ -124,7 +124,7 @@ func (h *UserClientHandler) QuitClient(c *gin.Context) {
 
 		// Send session_end WS message with updated balance
 		if sessionID != "" {
-			deviceStateService.SendMessage(client.HostID, client.MachineCode, "session_end", gin.H{
+			deviceStateService.SendMessage(client.MachineCode, "session_end", gin.H{
 				"session_id":       sessionID,
 				"reason":           "h5_quit",
 				"duration_seconds": durationSec,
@@ -134,19 +134,19 @@ func (h *UserClientHandler) QuitClient(c *gin.Context) {
 		}
 
 		// Send client_quit WS message
-		deviceStateService.SendMessage(client.HostID, client.MachineCode, "client_quit", gin.H{
+		deviceStateService.SendMessage(client.MachineCode, "client_quit", gin.H{
 			"reason": "h5_user",
 		})
 
 		// Clear in-memory state: unbind user and set device back to idle
-		deviceStateService.UnbindUser(client.HostID, client.MachineCode)
-		deviceStateService.UpdateDeviceState(client.HostID, client.MachineCode, services.DeviceStateIdle)
-		deviceStateService.SendMessage(client.HostID, client.MachineCode, "device_state_change", gin.H{
+		deviceStateService.UnbindUser(client.MachineCode)
+		deviceStateService.UpdateDeviceState(client.MachineCode, services.DeviceStateIdle)
+		deviceStateService.SendMessage(client.MachineCode, "device_state_change", gin.H{
 			"state": "idle",
 		})
 
 		// Mark explicit so WS defer block skips grace period
-		deviceStateService.MarkExplicitDisconnect(client.HostID, client.MachineCode)
+		deviceStateService.MarkExplicitDisconnect(client.MachineCode)
 	}
 
 	c.JSON(http.StatusOK, gin.H{

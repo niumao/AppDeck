@@ -589,7 +589,7 @@ func (s *SessionService) Heartbeat(sessionID, userID string) (*SessionHeartbeatR
 // every interval is a real ~60s (or less, for the final partial stretch), so Heartbeat's
 // elapsed-per-tick assumption holds and the chain naturally lands on the exact moment balance
 // reaches zero instead of overshooting or cutting off early.
-func (s *SessionService) runSessionTick(hostID, machineCode, sessionID, userID string) {
+func (s *SessionService) runSessionTick(machineCode, sessionID, userID string) {
 	result, err := s.Heartbeat(sessionID, userID)
 	if err != nil {
 		// Heartbeat already handles force-end + session_end WS push for exhausted balance.
@@ -599,7 +599,7 @@ func (s *SessionService) runSessionTick(hostID, machineCode, sessionID, userID s
 		return
 	}
 
-	s.scheduleSessionExpiryForDevice(hostID, machineCode, sessionID, userID, result.RemainingSeconds)
+	s.scheduleSessionExpiryForDevice(machineCode, sessionID, userID, result.RemainingSeconds)
 }
 
 // getActiveSegment returns the active segment for a session
@@ -616,25 +616,25 @@ func (s *SessionService) getActiveSegment(sessionID string) (*ent.BillingSession
 func (s *SessionService) scheduleSessionExpiry(clientID, sessionID, userID string, remainingSeconds int) {
 	client, err := database.DB.DeviceClient.Query().
 		Where(deviceclient.ID(clientID)).
-		Select(deviceclient.FieldHostID, deviceclient.FieldMachineCode).
+		Select(deviceclient.FieldMachineCode).
 		Only(context.Background())
 	if err != nil {
 		return
 	}
-	s.scheduleSessionExpiryForDevice(client.HostID, client.MachineCode, sessionID, userID, remainingSeconds)
+	s.scheduleSessionExpiryForDevice(client.MachineCode, sessionID, userID, remainingSeconds)
 }
 
 // scheduleSessionExpiryForDevice is scheduleSessionExpiry's underlying logic, split out so
 // callers that already have the device in hand (e.g. a recharge push, which walks
 // DeviceStateService's in-memory device list) can reschedule without a redundant
-// client_id -> host_id/machine_code DB round trip.
+// client_id -> machine_code DB round trip.
 //
 // The delay is capped at 60s: with more than a minute of balance left there's nothing to gain
 // by waiting longer between billing deductions, and capping keeps every session's tick chain
 // anchored to its own cadence rather than drifting. With less than a minute left, scheduling the
 // next tick for exactly that remainder is what lets the session end within moments of the
 // balance actually reaching zero instead of overshooting to the next round tick.
-func (s *SessionService) scheduleSessionExpiryForDevice(hostID, machineCode, sessionID, userID string, remainingSeconds int) {
+func (s *SessionService) scheduleSessionExpiryForDevice(machineCode, sessionID, userID string, remainingSeconds int) {
 	if remainingSeconds <= 0 {
 		// Nothing to arm a timer for -- e.g. a brand-new session whose starting balance
 		// rounds down to under a second of runway (tiny balance vs. a high rate, or split
@@ -645,7 +645,7 @@ func (s *SessionService) scheduleSessionExpiryForDevice(hostID, machineCode, ses
 		s.endSessionIfStillActive(sessionID, userID)
 		return
 	}
-	if hostID == "" || machineCode == "" {
+	if machineCode == "" {
 		return
 	}
 	delay := remainingSeconds
@@ -653,8 +653,8 @@ func (s *SessionService) scheduleSessionExpiryForDevice(hostID, machineCode, ses
 		delay = 60
 	}
 	expiryTime := time.Now().Add(time.Duration(delay) * time.Second)
-	GetDeviceStateService().SetSessionExpiry(hostID, machineCode, expiryTime, func() {
-		s.runSessionTick(hostID, machineCode, sessionID, userID)
+	GetDeviceStateService().SetSessionExpiry(machineCode, expiryTime, func() {
+		s.runSessionTick(machineCode, sessionID, userID)
 	})
 }
 
@@ -711,19 +711,19 @@ func (s *SessionService) forceEndSessionDualBalance(sessionID, userID string, se
 	if err == nil {
 		// Clear ActiveSessionID so the billing ticker skips this device
 		deviceStateService := GetDeviceStateService()
-		deviceStateService.SetActiveSession(client.HostID, client.MachineCode, "")
-		deviceStateService.ClearSessionExpiry(client.HostID, client.MachineCode)
+		deviceStateService.SetActiveSession(client.MachineCode, "")
+		deviceStateService.ClearSessionExpiry(client.MachineCode)
 
 		// Deactivate the user_clients DB record (set status=0), same as an explicit
 		// logout -- otherwise a balance-exhausted auto-logout leaves the device
 		// showing up in the H5 active-client list even though it's back at idle.
-		if err := NewUserClientService().DeactivateClientByHostInfo(client.HostID, client.MachineCode); err != nil {
-			logger.Error("session", "Error deactivating client on balance-exhausted logout: hostID=%s, machineCode=%s, err=%v", client.HostID, client.MachineCode, err)
+		if err := NewUserClientService().DeactivateClientByMachineCode(client.MachineCode); err != nil {
+			logger.Error("session", "Error deactivating client on balance-exhausted logout: machineCode=%s, err=%v", client.MachineCode, err)
 		}
 
 		// Update device state to idle (session ended)
-		deviceStateService.UpdateDeviceState(client.HostID, client.MachineCode, DeviceStateIdle)
-		deviceStateService.UnbindUser(client.HostID, client.MachineCode)
+		deviceStateService.UpdateDeviceState(client.MachineCode, DeviceStateIdle)
+		deviceStateService.UnbindUser(client.MachineCode)
 
 		// Get fresh QR URL and free_play for device_state_change
 		registeredDeviceService := GetRegisteredDeviceService()
@@ -731,7 +731,7 @@ func (s *SessionService) forceEndSessionDualBalance(sessionID, userID string, se
 
 		// Generate QR URL (need AuthService, so use GetWeChatOAService directly)
 		qrURL := ""
-		sceneStr := fmt.Sprintf("bind:%s:%s", client.HostID, client.MachineCode)
+		sceneStr := fmt.Sprintf("bind:%s", client.MachineCode)
 		oaService := GetWeChatOAService()
 		if oaService != nil {
 			if url, err := oaService.CreateParametricQR(sceneStr); err == nil {
@@ -740,7 +740,7 @@ func (s *SessionService) forceEndSessionDualBalance(sessionID, userID string, se
 		}
 
 		// Send single device_state_change with session_end event
-		deviceStateService.SendMessage(client.HostID, client.MachineCode, "device_state_change", map[string]interface{}{
+		deviceStateService.SendMessage(client.MachineCode, "device_state_change", map[string]interface{}{
 			"event":     "session_end",
 			"state":     "idle",
 			"qr_url":    qrURL,
@@ -773,22 +773,31 @@ func (s *SessionService) sumSegmentCosts(sessionID string) int {
 }
 
 // EndSessionsByDevice ends all active sessions for a device (triggered by WS disconnect)
-func (s *SessionService) EndSessionsByDevice(hostID, machineCode, reason string) error {
-	GetDeviceStateService().ClearSessionExpiry(hostID, machineCode)
+func (s *SessionService) EndSessionsByDevice(machineCode, reason string) error {
+	GetDeviceStateService().ClearSessionExpiry(machineCode)
 
-	// Find DeviceClient by host_id and machine_code
+	// Find the currently active DeviceClient for this machine. Shared devices
+	// accumulate one DeviceClient row per user who has ever bound to them (see
+	// UserClientService.GetClientByMachineCode), so status+ordering picks the one
+	// actually in use rather than an arbitrary historical row.
 	client, err := database.DB.DeviceClient.Query().
-		Where(deviceclient.HostID(hostID), deviceclient.MachineCode(machineCode)).
-		Only(context.Background())
+		Where(deviceclient.MachineCode(machineCode), deviceclient.Status(1)).
+		Order(ent.Desc(deviceclient.FieldLastActiveAt)).
+		First(context.Background())
 	if err != nil {
-		// No client found, nothing to clean up
+		// No active client found, nothing to clean up
 		return nil
 	}
 
-	// Release any moonlight host occupied by this device
-	deviceID := hostID + ":" + machineCode
-	if err := GetMoonlightHostService().ReleaseHost(deviceID); err != nil {
-		logger.Error("session", "Failed to release moonlight host for device %s: %v", deviceID, err)
+	// Release any moonlight host occupied by this device. Android's GameLauncher.kt
+	// builds the occupancy key as "hostID:machineCode" (see client-android), so the
+	// connection's in-memory HostID (metadata only, not part of device identity -- see
+	// DeviceInfo.HostID) is used here purely to reconstruct that same key.
+	if device, derr := GetDeviceStateService().GetDevice(machineCode); derr == nil && device.HostID != "" {
+		moonlightDeviceID := device.HostID + ":" + machineCode
+		if err := GetMoonlightHostService().ReleaseHost(moonlightDeviceID); err != nil {
+			logger.Error("session", "Failed to release moonlight host for device %s: %v", moonlightDeviceID, err)
+		}
 	}
 
 	return s.EndSessionsByClientID(client.ID, reason)
@@ -838,7 +847,7 @@ func requestSaveUploadIfNeeded(clientID, sessionID string) {
 		return
 	}
 
-	GetDeviceStateService().SendMessage(client.HostID, client.MachineCode, "save_upload_requested", map[string]string{
+	GetDeviceStateService().SendMessage(client.MachineCode, "save_upload_requested", map[string]string{
 		"user_id": session.UserID,
 	})
 }

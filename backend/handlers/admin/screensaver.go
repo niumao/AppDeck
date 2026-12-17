@@ -31,7 +31,7 @@ func (h *ScreensaverHandler) broadcastScreensaverConfig() {
 			continue
 		}
 		cfg := h.screensaverService.GetClientScreensaverConfig(device.MachineCode)
-		deviceStateService.SendMessage(device.HostID, device.MachineCode, "screensaver_config", cfg)
+		deviceStateService.SendMessage(device.MachineCode, "screensaver_config", cfg)
 	}
 }
 

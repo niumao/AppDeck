@@ -36,7 +36,7 @@ func GetScreenCaptureService() *ScreenCaptureService {
 	return screenCaptureService
 }
 
-func (s *ScreenCaptureService) ExecuteCapture(hostID, machineCode, display string) (*CaptureResult, error) {
+func (s *ScreenCaptureService) ExecuteCapture(machineCode, display string) (*CaptureResult, error) {
 	commandID := uuid.New().String()
 
 	ch := make(chan *CaptureResult, 1)
@@ -51,7 +51,7 @@ func (s *ScreenCaptureService) ExecuteCapture(hostID, machineCode, display strin
 	}()
 
 	deviceStateService := GetDeviceStateService()
-	err := deviceStateService.SendMessage(hostID, machineCode, "screen_capture", map[string]interface{}{
+	err := deviceStateService.SendMessage(machineCode, "screen_capture", map[string]interface{}{
 		"command_id": commandID,
 		"display":    display,
 	})

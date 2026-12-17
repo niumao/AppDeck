@@ -9,7 +9,7 @@ import (
 	"entgo.io/ent/schema/index"
 )
 
-// DeviceClient: machine_id/host_id/machine_code/device_id/steam_id are device
+// DeviceClient: machine_id/machine_code/device_id/steam_id are device
 // identifiers, not FKs to another table's PK -- kept as plain scalar fields,
 // matching the existing GORM model (no associations declared for them).
 type DeviceClient struct {
@@ -25,7 +25,6 @@ func (DeviceClient) Fields() []ent.Field {
 		field.String("user_id").MaxLen(36).NotEmpty(),
 		field.String("name").MaxLen(100).NotEmpty(),
 		field.String("machine_id").MaxLen(100).Optional(),
-		field.String("host_id").MaxLen(100).Optional(),
 		field.String("machine_code").MaxLen(100).Optional(),
 		field.String("device_id").MaxLen(100).Optional(),
 		field.String("plan_id").MaxLen(36).Optional().Nillable(),
@@ -46,7 +45,6 @@ func (DeviceClient) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("user_id"),
 		index.Fields("machine_id"),
-		index.Fields("host_id"),
 		index.Fields("machine_code"),
 		index.Fields("device_id"),
 		index.Fields("plan_id"),

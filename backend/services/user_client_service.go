@@ -127,11 +127,11 @@ func (s *UserClientService) CreateClientAssociation(userID, machineID string, pl
 	return client.ID, nil
 }
 
-// CreateOrUpdateClientWithHostInfo creates or updates client with host_id and machine_code
-func (s *UserClientService) CreateOrUpdateClientWithHostInfo(userID, deviceName, hostID, machineCode string) (string, error) {
+// CreateOrUpdateClientByMachineCode creates or updates client with machine_code
+func (s *UserClientService) CreateOrUpdateClientByMachineCode(userID, deviceName, machineCode string) (string, error) {
 	ctx := context.Background()
 	client, err := database.DB.DeviceClient.Query().
-		Where(deviceclient.UserID(userID), deviceclient.HostID(hostID), deviceclient.MachineCode(machineCode)).
+		Where(deviceclient.UserID(userID), deviceclient.MachineCode(machineCode)).
 		Only(ctx)
 
 	now := time.Now()
@@ -140,10 +140,9 @@ func (s *UserClientService) CreateOrUpdateClientWithHostInfo(userID, deviceName,
 		client, err = database.DB.DeviceClient.Create().
 			SetUserID(userID).
 			SetName(deviceName).
-			SetHostID(hostID).
 			SetMachineCode(machineCode).
-			SetMachineID(machineCode). // Use machine_code as machine_id
-			SetDeviceID(hostID).       // Use host_id as device_id
+			SetMachineID(machineCode).  // Use machine_code as machine_id
+			SetDeviceID(machineCode).   // Use machine_code as device_id
 			SetLastActiveAt(now).
 			SetStatus(1).
 			Save(ctx)
@@ -179,15 +178,15 @@ func (s *UserClientService) CreateOrUpdateClientWithHostInfo(userID, deviceName,
 			sessionService := NewSessionService()
 			sessionService.EndSessionsByClientID(oldestClient.ID, "client_evicted")
 
-			if oldestClient.HostID != "" && oldestClient.MachineCode != "" {
+			if oldestClient.MachineCode != "" {
 				deviceStateService := GetDeviceStateService()
-				deviceStateService.SetActiveSession(oldestClient.HostID, oldestClient.MachineCode, "")
-				deviceStateService.SendMessage(oldestClient.HostID, oldestClient.MachineCode, "session_end", map[string]interface{}{
+				deviceStateService.SetActiveSession(oldestClient.MachineCode, "")
+				deviceStateService.SendMessage(oldestClient.MachineCode, "session_end", map[string]interface{}{
 					"reason": "client_evicted",
 				})
-				deviceStateService.UnbindUser(oldestClient.HostID, oldestClient.MachineCode)
-				deviceStateService.UpdateDeviceState(oldestClient.HostID, oldestClient.MachineCode, DeviceStateIdle)
-				deviceStateService.SendMessage(oldestClient.HostID, oldestClient.MachineCode, "device_state_change", map[string]interface{}{
+				deviceStateService.UnbindUser(oldestClient.MachineCode)
+				deviceStateService.UpdateDeviceState(oldestClient.MachineCode, DeviceStateIdle)
+				deviceStateService.SendMessage(oldestClient.MachineCode, "device_state_change", map[string]interface{}{
 					"state": "idle",
 				})
 			}
@@ -197,24 +196,24 @@ func (s *UserClientService) CreateOrUpdateClientWithHostInfo(userID, deviceName,
 	return client.ID, nil
 }
 
-// DeactivateClientByHostInfo sets status=0 for the active DeviceClient matching host_id and machine_code
-func (s *UserClientService) DeactivateClientByHostInfo(hostID, machineCode string) error {
+// DeactivateClientByMachineCode sets status=0 for the active DeviceClient matching machine_code
+func (s *UserClientService) DeactivateClientByMachineCode(machineCode string) error {
 	_, err := database.DB.DeviceClient.Update().
-		Where(deviceclient.HostID(hostID), deviceclient.MachineCode(machineCode), deviceclient.Status(1)).
+		Where(deviceclient.MachineCode(machineCode), deviceclient.Status(1)).
 		SetStatus(0).
 		Save(context.Background())
 	return err
 }
 
-// GetClientByHostInfo gets the currently active DeviceClient for a host_id/machine_code.
+// GetClientByMachineCode gets the currently active DeviceClient for a machine_code.
 // Shared devices accumulate one DeviceClient row per user who has ever bound to them, so
 // without the status filter and explicit ordering we'd return an arbitrary historical row
 // instead of the one actually in use.
-func (s *UserClientService) GetClientByHostInfo(hostID, machineCode string) (*ent.DeviceClient, error) {
+func (s *UserClientService) GetClientByMachineCode(machineCode string) (*ent.DeviceClient, error) {
 	return database.DB.DeviceClient.Query().
 		WithUser().
 		WithPlan().
-		Where(deviceclient.HostID(hostID), deviceclient.MachineCode(machineCode), deviceclient.Status(1)).
+		Where(deviceclient.MachineCode(machineCode), deviceclient.Status(1)).
 		Order(ent.Desc(deviceclient.FieldLastActiveAt)).
 		First(context.Background())
 }

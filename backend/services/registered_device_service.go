@@ -41,7 +41,7 @@ func GetRegisteredDeviceService() *RegisteredDeviceService {
 // finds an empty public_key on an existing row) and never overwritten afterward, so a later
 // request can't hijack an already-keyed device by offering a different key under the same
 // machine_code.
-func (s *RegisteredDeviceService) CheckOrRegister(machineCode, hostID, ip, publicKey string) (string, error) {
+func (s *RegisteredDeviceService) CheckOrRegister(machineCode, ip, publicKey string) (string, error) {
 	ctx := context.Background()
 	device, err := database.DB.RegisteredDevice.Query().Where(registereddevice.MachineCode(machineCode)).Only(ctx)
 
@@ -52,7 +52,6 @@ func (s *RegisteredDeviceService) CheckOrRegister(machineCode, hostID, ip, publi
 			// Device doesn't exist - auto-create as pending
 			_, err := database.DB.RegisteredDevice.Create().
 				SetMachineCode(machineCode).
-				SetHostID(hostID).
 				SetDeviceName("").
 				SetStatus("pending").
 				SetIP(ip).
@@ -84,7 +83,7 @@ func (s *RegisteredDeviceService) CheckOrRegister(machineCode, hostID, ip, publi
 // appears in the admin panel for approval. If the device already exists (any
 // status), it only updates IP and LastAttemptAt. This is called from the
 // DeviceAuthMiddleware on every 403 rejection, so it must be idempotent.
-func (s *RegisteredDeviceService) EnsurePendingRecord(machineCode, hostID, ip string) {
+func (s *RegisteredDeviceService) EnsurePendingRecord(machineCode, ip string) {
 	if machineCode == "" {
 		return
 	}
@@ -96,7 +95,6 @@ func (s *RegisteredDeviceService) EnsurePendingRecord(machineCode, hostID, ip st
 	if ent.IsNotFound(err) {
 		database.DB.RegisteredDevice.Create().
 			SetMachineCode(machineCode).
-			SetHostID(hostID).
 			SetStatus("pending").
 			SetIP(ip).
 			SetLastAttemptAt(now).
@@ -188,7 +186,6 @@ func (s *RegisteredDeviceService) ListAll(search, statusFilter string) ([]*ent.R
 	if search != "" {
 		query = query.Where(registereddevice.Or(
 			registereddevice.MachineCodeContains(search),
-			registereddevice.HostIDContains(search),
 			registereddevice.DeviceNameContains(search),
 			registereddevice.IPContains(search),
 		))
@@ -202,7 +199,7 @@ func (s *RegisteredDeviceService) ListAll(search, statusFilter string) ([]*ent.R
 }
 
 // Create creates a new registered device (manual add, status="approved")
-func (s *RegisteredDeviceService) Create(machineCode, hostID, deviceName, remark string) (*ent.RegisteredDevice, error) {
+func (s *RegisteredDeviceService) Create(machineCode, deviceName, remark string) (*ent.RegisteredDevice, error) {
 	ctx := context.Background()
 	if strings.TrimSpace(machineCode) == "" {
 		return nil, errors.New("INVALID_MACHINE_CODE: machine_code cannot be empty")
@@ -220,7 +217,6 @@ func (s *RegisteredDeviceService) Create(machineCode, hostID, deviceName, remark
 
 	return database.DB.RegisteredDevice.Create().
 		SetMachineCode(machineCode).
-		SetHostID(hostID).
 		SetDeviceName(deviceName).
 		SetStatus("approved").
 		SetRemark(remark).

@@ -8,7 +8,7 @@ import (
 )
 
 func migrateRegisteredDevices(ctx context.Context, mdb *sql.DB, client *ent.Client) (int, int, error) {
-	rows, err := mdb.QueryContext(ctx, `SELECT id, machine_code, host_id, device_name, status, ip, remark,
+	rows, err := mdb.QueryContext(ctx, `SELECT id, machine_code, device_name, status, ip, remark,
 		shutdown_enabled, shutdown_time, poweron_enabled, poweron_time, bypass_charge_enabled,
 		tenant_id, last_attempt_at, created_at, updated_at FROM registered_devices`)
 	if err != nil {
@@ -19,18 +19,18 @@ func migrateRegisteredDevices(ctx context.Context, mdb *sql.DB, client *ent.Clie
 	total, migrated := 0, 0
 	for rows.Next() {
 		total++
-		var id, machineCode, hostID, deviceName, status, ip, remark string
+		var id, machineCode, deviceName, status, ip, remark string
 		var shutdownEnabled, poweronEnabled, bypassChargeEnabled bool
 		var shutdownTime, poweronTime string
 		var tenantID sql.NullString
 		var lastAttemptAt, createdAt, updatedAt sql.NullTime
-		if err := rows.Scan(&id, &machineCode, &hostID, &deviceName, &status, &ip, &remark,
+		if err := rows.Scan(&id, &machineCode, &deviceName, &status, &ip, &remark,
 			&shutdownEnabled, &shutdownTime, &poweronEnabled, &poweronTime, &bypassChargeEnabled,
 			&tenantID, &lastAttemptAt, &createdAt, &updatedAt); err != nil {
 			return migrated, total, err
 		}
 
-		b := client.RegisteredDevice.Create().SetID(id).SetMachineCode(machineCode).SetHostID(hostID).
+		b := client.RegisteredDevice.Create().SetID(id).SetMachineCode(machineCode).
 			SetDeviceName(deviceName).SetStatus(status).SetIP(ip).SetRemark(remark).
 			SetShutdownEnabled(shutdownEnabled).SetShutdownTime(shutdownTime).
 			SetPoweronEnabled(poweronEnabled).SetPoweronTime(poweronTime).
@@ -56,7 +56,7 @@ func migrateRegisteredDevices(ctx context.Context, mdb *sql.DB, client *ent.Clie
 }
 
 func migrateDeviceClients(ctx context.Context, mdb *sql.DB, client *ent.Client) (int, int, error) {
-	rows, err := mdb.QueryContext(ctx, `SELECT id, user_id, name, machine_id, host_id, machine_code, device_id,
+	rows, err := mdb.QueryContext(ctx, `SELECT id, user_id, name, machine_id, machine_code, device_id,
 		plan_id, steam_id, last_active_at, status, created_at, updated_at FROM user_clients`)
 	if err != nil {
 		return 0, 0, err
@@ -66,17 +66,17 @@ func migrateDeviceClients(ctx context.Context, mdb *sql.DB, client *ent.Client) 
 	total, migrated := 0, 0
 	for rows.Next() {
 		total++
-		var id, userID, name, machineID, hostID, machineCode, deviceID, steamID string
+		var id, userID, name, machineID, machineCode, deviceID, steamID string
 		var status int
 		var planID sql.NullString
 		var lastActiveAt, createdAt, updatedAt sql.NullTime
-		if err := rows.Scan(&id, &userID, &name, &machineID, &hostID, &machineCode, &deviceID,
+		if err := rows.Scan(&id, &userID, &name, &machineID, &machineCode, &deviceID,
 			&planID, &steamID, &lastActiveAt, &status, &createdAt, &updatedAt); err != nil {
 			return migrated, total, err
 		}
 
 		b := client.DeviceClient.Create().SetID(id).SetUserID(userID).SetName(name).
-			SetMachineID(machineID).SetHostID(hostID).SetMachineCode(machineCode).
+			SetMachineID(machineID).SetMachineCode(machineCode).
 			SetDeviceID(deviceID).SetSteamID(steamID).SetStatus(status)
 		if planID.Valid {
 			b.SetPlanID(planID.String)

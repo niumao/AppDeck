@@ -30,7 +30,6 @@
 	let currentDevice: any = $state(null);
 	let formData = $state({
 		machine_code: '',
-		host_id: '',
 		device_name: '',
 		remark: '',
 	});
@@ -71,7 +70,6 @@
 			result = result.filter(
 				(device) =>
 					device.machine_code?.toLowerCase().includes(query) ||
-					device.host_id?.toLowerCase().includes(query) ||
 					device.device_name?.toLowerCase().includes(query) ||
 					device.ip?.toLowerCase().includes(query)
 			);
@@ -114,7 +112,7 @@
 	function openAddDialog() {
 		dialogMode = 'add';
 		currentDevice = null;
-		formData = { machine_code: '', host_id: '', device_name: '', remark: '' };
+		formData = { machine_code: '', device_name: '', remark: '' };
 		formErrors = {};
 		dialogOpen = true;
 	}
@@ -124,7 +122,6 @@
 		currentDevice = device;
 		formData = {
 			machine_code: device.machine_code || '',
-			host_id: device.host_id || '',
 			device_name: device.device_name || '',
 			remark: device.remark || '',
 		};
@@ -135,7 +132,7 @@
 	function closeDialog() {
 		dialogOpen = false;
 		currentDevice = null;
-		formData = { machine_code: '', host_id: '', device_name: '', remark: '' };
+		formData = { machine_code: '', device_name: '', remark: '' };
 		formErrors = {};
 	}
 
@@ -166,7 +163,6 @@
 			} else {
 				const data = {
 					machine_code: formData.machine_code.trim(),
-					host_id: formData.host_id.trim(),
 					device_name: formData.device_name.trim(),
 					remark: formData.remark.trim(),
 				};
@@ -348,7 +344,6 @@
 				<Table.Head>{t('common.status')}</Table.Head>
 				<Table.Head>{t('regDevices.deviceName')}</Table.Head>
 				<Table.Head>{t('regDevices.machineCode')}</Table.Head>
-				<Table.Head>{t('regDevices.hostId')}</Table.Head>
 				<Table.Head>{t('users.tenant')}</Table.Head>
 				<Table.Head>{t('regDevices.ip')}</Table.Head>
 				<Table.Head>{t('regDevices.bypassCharge')}</Table.Head>
@@ -360,13 +355,13 @@
 		<Table.Body>
 			{#if loading}
 				<Table.Row>
-					<Table.Cell colspan={10} class="text-center py-8 text-muted-foreground">
+					<Table.Cell colspan={9} class="text-center py-8 text-muted-foreground">
 						{t('common.loading')}
 					</Table.Cell>
 				</Table.Row>
 			{:else if filteredDevices.length === 0}
 				<Table.Row>
-					<Table.Cell colspan={10} class="text-center py-8 text-muted-foreground">
+					<Table.Cell colspan={9} class="text-center py-8 text-muted-foreground">
 						{searchDebounce.trim() || statusFilter !== 'all'
 							? t('regDevices.noMatch')
 							: t('regDevices.noDevices')}
@@ -388,9 +383,6 @@
 						</Table.Cell>
 						<Table.Cell>
 							<span class="font-mono text-sm">{device.machine_code}</span>
-						</Table.Cell>
-						<Table.Cell>
-							<span class="font-mono text-sm">{device.host_id}</span>
 						</Table.Cell>
 						<Table.Cell>
 							<select
@@ -513,15 +505,6 @@
 					{/if}
 				</div>
 
-				<div class="space-y-2">
-					<Label for="host-id">{t('regDevices.hostId')}</Label>
-					<Input
-						id="host-id"
-						placeholder="e.g., a1b2c3d4 (first 8 chars)"
-						bind:value={formData.host_id}
-					/>
-					<p class="text-sm text-muted-foreground">{t('regDevices.hostIdHelp')}</p>
-				</div>
 			{/if}
 
 			<div class="space-y-2">

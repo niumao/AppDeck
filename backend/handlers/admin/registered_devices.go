@@ -49,7 +49,6 @@ func (h *RegisteredDevicesHandler) GetAll(c *gin.Context) {
 func (h *RegisteredDevicesHandler) Create(c *gin.Context) {
 	var req struct {
 		MachineCode string  `json:"machine_code" binding:"required"`
-		HostID      string  `json:"host_id" binding:"required"`
 		DeviceName  *string `json:"device_name"`
 		Remark      *string `json:"remark"`
 	}
@@ -57,7 +56,7 @@ func (h *RegisteredDevicesHandler) Create(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    400,
-			"message": "Invalid request: machine_code and host_id are required",
+			"message": "Invalid request: machine_code is required",
 			"data":    nil,
 		})
 		return
@@ -73,7 +72,7 @@ func (h *RegisteredDevicesHandler) Create(c *gin.Context) {
 		remark = *req.Remark
 	}
 
-	device, err := h.deviceService.Create(req.MachineCode, req.HostID, deviceName, remark)
+	device, err := h.deviceService.Create(req.MachineCode, deviceName, remark)
 	if err != nil {
 		errMsg := err.Error()
 		if strings.Contains(errMsg, "INVALID_MACHINE_CODE") {

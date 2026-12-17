@@ -20,6 +20,11 @@ const (
 
 // DeviceInfo 设备信息
 type DeviceInfo struct {
+	// HostID is informational metadata only, not part of device identity (that's
+	// MachineCode, the unique signature-verified identifier). It's kept here solely
+	// so EndSessionsByDevice can reconstruct the "hostID:machineCode" key the Android
+	// client uses for Moonlight host occupancy (GameLauncher.kt) without hostID being
+	// part of how a device connection is looked up.
 	HostID             string
 	MachineCode        string
 	TenantID           string
@@ -48,7 +53,7 @@ type DeviceInfo struct {
 
 // DeviceStateService 设备状态管理服务
 type DeviceStateService struct {
-	devices map[string]*DeviceInfo // key: "hostID:machineCode"
+	devices map[string]*DeviceInfo // key: machineCode
 	mu      sync.RWMutex
 }
 
@@ -67,21 +72,16 @@ func GetDeviceStateService() *DeviceStateService {
 	return deviceStateService
 }
 
-// getDeviceKey 生成设备唯一键
-func (s *DeviceStateService) getDeviceKey(hostID, machineCode string) string {
-	return hostID + ":" + machineCode
-}
-
-// RegisterDevice 注册设备
+// RegisterDevice 注册设备. hostID is stored as metadata only (see DeviceInfo.HostID) —
+// the device is keyed and looked up by machineCode alone.
 func (s *DeviceStateService) RegisterDevice(hostID, machineCode, deviceName, ip string, conn *websocket.Conn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	key := s.getDeviceKey(hostID, machineCode)
 	now := time.Now()
 
 	// Check if device already exists (reconnect case)
-	if existing, exists := s.devices[key]; exists {
+	if existing, exists := s.devices[machineCode]; exists {
 		// Cancel any pending grace timer
 		if existing.GraceTimer != nil {
 			existing.GraceTimer.Stop()
@@ -99,6 +99,9 @@ func (s *DeviceStateService) RegisterDevice(hostID, machineCode, deviceName, ip 
 		existing.MissedPongs = 0
 		existing.LastPing = now
 		existing.IP = ip
+		if hostID != "" {
+			existing.HostID = hostID
+		}
 		if deviceName != "" {
 			existing.DeviceName = deviceName
 		}
@@ -107,7 +110,7 @@ func (s *DeviceStateService) RegisterDevice(hostID, machineCode, deviceName, ip 
 	}
 
 	// New device registration
-	s.devices[key] = &DeviceInfo{
+	s.devices[machineCode] = &DeviceInfo{
 		HostID:        hostID,
 		MachineCode:   machineCode,
 		DeviceName:    deviceName,
@@ -124,12 +127,11 @@ func (s *DeviceStateService) RegisterDevice(hostID, machineCode, deviceName, ip 
 
 // IsCurrentConn checks if the given connection is still the active one for the device.
 // Used by WebSocket handler goroutines to detect when they've been superseded.
-func (s *DeviceStateService) IsCurrentConn(hostID, machineCode string, conn *websocket.Conn) bool {
+func (s *DeviceStateService) IsCurrentConn(machineCode string, conn *websocket.Conn) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return false
 	}
@@ -137,12 +139,11 @@ func (s *DeviceStateService) IsCurrentConn(hostID, machineCode string, conn *web
 }
 
 // GetDevice 获取设备信息
-func (s *DeviceStateService) GetDevice(hostID, machineCode string) (*DeviceInfo, error) {
+func (s *DeviceStateService) GetDevice(machineCode string) (*DeviceInfo, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return nil, errors.New("device not found")
 	}
@@ -150,12 +151,11 @@ func (s *DeviceStateService) GetDevice(hostID, machineCode string) (*DeviceInfo,
 }
 
 // UpdateDeviceState 更新设备状态
-func (s *DeviceStateService) UpdateDeviceState(hostID, machineCode string, state DeviceState) error {
+func (s *DeviceStateService) UpdateDeviceState(machineCode string, state DeviceState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return errors.New("device not found")
 	}
@@ -165,12 +165,11 @@ func (s *DeviceStateService) UpdateDeviceState(hostID, machineCode string, state
 }
 
 // BindUser 绑定用户到设备
-func (s *DeviceStateService) BindUser(hostID, machineCode, userID string) error {
+func (s *DeviceStateService) BindUser(machineCode, userID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return errors.New("device not found")
 	}
@@ -185,12 +184,11 @@ func (s *DeviceStateService) BindUser(hostID, machineCode, userID string) error 
 }
 
 // UnbindUser 解绑用户
-func (s *DeviceStateService) UnbindUser(hostID, machineCode string) error {
+func (s *DeviceStateService) UnbindUser(machineCode string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return errors.New("device not found")
 	}
@@ -205,12 +203,11 @@ func (s *DeviceStateService) UnbindUser(hostID, machineCode string) error {
 }
 
 // SetActiveSession 设置设备的活跃会话ID
-func (s *DeviceStateService) SetActiveSession(hostID, machineCode, sessionID string) error {
+func (s *DeviceStateService) SetActiveSession(machineCode, sessionID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return errors.New("device not found")
 	}
@@ -220,12 +217,11 @@ func (s *DeviceStateService) SetActiveSession(hostID, machineCode, sessionID str
 }
 
 // UpdatePing 更新心跳时间
-func (s *DeviceStateService) UpdatePing(hostID, machineCode string) error {
+func (s *DeviceStateService) UpdatePing(machineCode string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return errors.New("device not found")
 	}
@@ -235,18 +231,17 @@ func (s *DeviceStateService) UpdatePing(hostID, machineCode string) error {
 }
 
 // RemoveDevice 移除设备
-func (s *DeviceStateService) RemoveDevice(hostID, machineCode string) {
+func (s *DeviceStateService) RemoveDevice(machineCode string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	key := s.getDeviceKey(hostID, machineCode)
-	delete(s.devices, key)
+	delete(s.devices, machineCode)
 }
 
 // SendMessage 发送消息到设备
-func (s *DeviceStateService) SendMessage(hostID, machineCode string, msgType string, data interface{}) error {
+func (s *DeviceStateService) SendMessage(machineCode string, msgType string, data interface{}) error {
 	s.mu.RLock()
-	device, exists := s.devices[s.getDeviceKey(hostID, machineCode)]
+	device, exists := s.devices[machineCode]
 	s.mu.RUnlock()
 
 	if !exists {
@@ -269,9 +264,9 @@ func (s *DeviceStateService) SendMessage(hostID, machineCode string, msgType str
 }
 
 // SendToAnyDevice sends a message to any one connected device.
-// Returns the hostID and machineCode of the device that received the message,
+// Returns the machineCode of the device that received the message,
 // or an error if no devices are connected.
-func (s *DeviceStateService) SendToAnyDevice(msgType string, data interface{}) (string, string, error) {
+func (s *DeviceStateService) SendToAnyDevice(msgType string, data interface{}) (string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -292,10 +287,10 @@ func (s *DeviceStateService) SendToAnyDevice(msgType string, data interface{}) (
 			continue
 		}
 
-		return device.HostID, device.MachineCode, nil
+		return device.MachineCode, nil
 	}
 
-	return "", "", errors.New("no connected devices")
+	return "", errors.New("no connected devices")
 }
 
 // SendToAllDevices broadcasts a message to ALL connected devices.
@@ -333,17 +328,13 @@ func (s *DeviceStateService) SendToDevicesByMachineCodes(machineCodes []string, 
 		return 0
 	}
 
-	codeSet := make(map[string]struct{}, len(machineCodes))
-	for _, mc := range machineCodes {
-		codeSet[mc] = struct{}{}
-	}
-
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	sent := 0
-	for _, device := range s.devices {
-		if _, ok := codeSet[device.MachineCode]; !ok {
+	for _, mc := range machineCodes {
+		device, exists := s.devices[mc]
+		if !exists {
 			continue
 		}
 		if device.WSConn == nil || device.DisconnectedAt != nil {
@@ -394,12 +385,11 @@ func (s *DeviceStateService) GetAllDevices() []*DeviceInfo {
 }
 
 // UpdateDeviceRegistration updates device name and inner IPs under lock
-func (s *DeviceStateService) UpdateDeviceRegistration(hostID, machineCode, deviceName string, innerIPs []string) {
+func (s *DeviceStateService) UpdateDeviceRegistration(machineCode, deviceName string, innerIPs []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return
 	}
@@ -413,12 +403,11 @@ func (s *DeviceStateService) UpdateDeviceRegistration(hostID, machineCode, devic
 }
 
 // MarkExplicitDisconnect flags the device so the WS defer block skips grace period
-func (s *DeviceStateService) MarkExplicitDisconnect(hostID, machineCode string) {
+func (s *DeviceStateService) MarkExplicitDisconnect(machineCode string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return
 	}
@@ -426,12 +415,11 @@ func (s *DeviceStateService) MarkExplicitDisconnect(hostID, machineCode string) 
 }
 
 // MarkDisconnected sets the disconnect timestamp and starts grace timer
-func (s *DeviceStateService) MarkDisconnected(hostID, machineCode string, gracePeriod time.Duration, onExpire func()) {
+func (s *DeviceStateService) MarkDisconnected(machineCode string, gracePeriod time.Duration, onExpire func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return
 	}
@@ -442,7 +430,7 @@ func (s *DeviceStateService) MarkDisconnected(hostID, machineCode string, graceP
 	// Start grace period timer
 	device.GraceTimer = time.AfterFunc(gracePeriod, func() {
 		s.mu.Lock()
-		d, exists := s.devices[key]
+		d, exists := s.devices[machineCode]
 		if !exists || d.GraceTimer == nil {
 			s.mu.Unlock()
 			return
@@ -458,12 +446,11 @@ func (s *DeviceStateService) MarkDisconnected(hostID, machineCode string, graceP
 
 // CancelGraceTimer cancels pending session end if client reconnects
 // Returns true if a grace timer was cancelled (device was reconnecting)
-func (s *DeviceStateService) CancelGraceTimer(hostID, machineCode string) bool {
+func (s *DeviceStateService) CancelGraceTimer(machineCode string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return false
 	}
@@ -479,12 +466,11 @@ func (s *DeviceStateService) CancelGraceTimer(hostID, machineCode string) bool {
 }
 
 // IsReconnect checks if this device was recently disconnected (within grace period)
-func (s *DeviceStateService) IsReconnect(hostID, machineCode string) bool {
+func (s *DeviceStateService) IsReconnect(machineCode string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return false
 	}
@@ -493,11 +479,10 @@ func (s *DeviceStateService) IsReconnect(hostID, machineCode string) bool {
 }
 
 // IncrementMissedPongs increments missed pong count after sending a ping
-func (s *DeviceStateService) IncrementMissedPongs(hostID, machineCode string) int {
+func (s *DeviceStateService) IncrementMissedPongs(machineCode string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return 0
 	}
@@ -506,11 +491,10 @@ func (s *DeviceStateService) IncrementMissedPongs(hostID, machineCode string) in
 }
 
 // ResetMissedPongs resets missed pong count on pong received
-func (s *DeviceStateService) ResetMissedPongs(hostID, machineCode string) {
+func (s *DeviceStateService) ResetMissedPongs(machineCode string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return
 	}
@@ -518,11 +502,10 @@ func (s *DeviceStateService) ResetMissedPongs(hostID, machineCode string) {
 }
 
 // UpdateBatteryInfo updates the battery level and charging state for a device
-func (s *DeviceStateService) UpdateBatteryInfo(hostID, machineCode string, level int, chargingState string) {
+func (s *DeviceStateService) UpdateBatteryInfo(machineCode string, level int, chargingState string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return
 	}
@@ -531,11 +514,10 @@ func (s *DeviceStateService) UpdateBatteryInfo(hostID, machineCode string, level
 }
 
 // UpdateDeviceTemp updates the CPU temperature for a device
-func (s *DeviceStateService) UpdateDeviceTemp(hostID, machineCode string, temp float64) {
+func (s *DeviceStateService) UpdateDeviceTemp(machineCode string, temp float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return
 	}
@@ -552,10 +534,9 @@ func (s *DeviceStateService) UpdateDeviceTemp(hostID, machineCode string, temp f
 // package docs), so without an identity check a stale callback that loses that race could
 // find ExpiryTimer already pointing at the newly-armed timer and wrongly clear it out --
 // silently killing the new timer's tick chain since nothing else would then be armed to fire it.
-func (s *DeviceStateService) SetSessionExpiry(hostID, machineCode string, expiryTime time.Time, onExpire func()) {
+func (s *DeviceStateService) SetSessionExpiry(machineCode string, expiryTime time.Time, onExpire func()) {
 	s.mu.Lock()
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		s.mu.Unlock()
 		return
@@ -575,7 +556,7 @@ func (s *DeviceStateService) SetSessionExpiry(hostID, machineCode string, expiry
 	}
 	device.ExpiryTimer = time.AfterFunc(delay, func() {
 		s.mu.Lock()
-		d, exists := s.devices[key]
+		d, exists := s.devices[machineCode]
 		if !exists || d.ExpiryGen != gen {
 			s.mu.Unlock()
 			return
@@ -591,11 +572,10 @@ func (s *DeviceStateService) SetSessionExpiry(hostID, machineCode string, expiry
 }
 
 // ClearSessionExpiry cancels any pending expiry timer (e.g., on session end)
-func (s *DeviceStateService) ClearSessionExpiry(hostID, machineCode string) {
+func (s *DeviceStateService) ClearSessionExpiry(machineCode string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return
 	}
@@ -611,11 +591,10 @@ func (s *DeviceStateService) ClearSessionExpiry(hostID, machineCode string) {
 }
 
 // SetCurrentApp sets the currently running app name for admin visibility
-func (s *DeviceStateService) SetCurrentApp(hostID, machineCode, appName string) {
+func (s *DeviceStateService) SetCurrentApp(machineCode, appName string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return
 	}
@@ -623,11 +602,10 @@ func (s *DeviceStateService) SetCurrentApp(hostID, machineCode, appName string) 
 }
 
 // ClearCurrentApp clears the currently running app name
-func (s *DeviceStateService) ClearCurrentApp(hostID, machineCode string) {
+func (s *DeviceStateService) ClearCurrentApp(machineCode string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := s.getDeviceKey(hostID, machineCode)
-	device, exists := s.devices[key]
+	device, exists := s.devices[machineCode]
 	if !exists {
 		return
 	}

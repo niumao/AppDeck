@@ -29,7 +29,9 @@ func NewDeviceRegisterHandler(cfg *config.Config) *DeviceRegisterHandler {
 
 // CheckRegistration handles GET /device/register (CLT_DEV_REGISTER)
 func (h *DeviceRegisterHandler) CheckRegistration(c *gin.Context) {
-	hostID := c.Query("host_id")
+	// host_id is accepted but ignored -- kept for backward compatibility with
+	// already-deployed clients. machine_code is the device's identity.
+	_ = c.Query("host_id")
 	machineCode := c.Query("machine_code")
 	// public_key is the device's base64 Ed25519 public key, submitted on its first
 	// registration attempt and pinned server-side (see CheckOrRegister). Required for
@@ -38,10 +40,10 @@ func (h *DeviceRegisterHandler) CheckRegistration(c *gin.Context) {
 	// for any device with no public_key on file.
 	publicKey := c.Query("public_key")
 
-	if hostID == "" || machineCode == "" {
+	if machineCode == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    400,
-			"message": "Missing host_id or machine_code",
+			"message": "Missing machine_code",
 			"data":    nil,
 		})
 		return
@@ -51,7 +53,7 @@ func (h *DeviceRegisterHandler) CheckRegistration(c *gin.Context) {
 	ip := c.ClientIP()
 
 	// Check or register device
-	status, err := h.deviceService.CheckOrRegister(machineCode, hostID, ip, publicKey)
+	status, err := h.deviceService.CheckOrRegister(machineCode, ip, publicKey)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
@@ -70,7 +72,7 @@ func (h *DeviceRegisterHandler) CheckRegistration(c *gin.Context) {
 	// Check if device has active session (for page reload recovery)
 	var activeUser gin.H
 	if status == "approved" {
-		device, devErr := h.deviceStateService.GetDevice(hostID, machineCode)
+		device, devErr := h.deviceStateService.GetDevice(machineCode)
 		if devErr == nil && device.BoundUserID != "" && device.ActiveSessionID != "" {
 			// Look up user info
 			if user, err := database.DB.User.Get(c.Request.Context(), device.BoundUserID); err == nil {
