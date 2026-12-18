@@ -41,9 +41,6 @@ func NewDeviceRegisterHandler(cfg *config.Config) *DeviceRegisterHandler {
 
 // CheckRegistration handles GET /device/register (CLT_DEV_REGISTER)
 func (h *DeviceRegisterHandler) CheckRegistration(c *gin.Context) {
-	// host_id is accepted but ignored -- kept for backward compatibility with
-	// already-deployed clients. machine_code is the device's identity.
-	_ = c.Query("host_id")
 	machineCode := c.Query("machine_code")
 	// public_key is the device's base64 Ed25519 public key, submitted on every
 	// registration attempt and pinned server-side on first sight (see CheckOrRegister).
@@ -51,38 +48,11 @@ func (h *DeviceRegisterHandler) CheckRegistration(c *gin.Context) {
 	// it's rejected outright here, before CheckOrRegister ever sees it.
 	publicKey := c.Query("public_key")
 
-	if machineCode == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Missing machine_code",
-			"data":    nil,
-		})
-		return
-	}
-
-	if !machineCodePattern.MatchString(machineCode) {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "MACHINE_CODE_INVALID",
-			"data":    nil,
-		})
-		return
-	}
-
-	if publicKey == "" {
-		c.JSON(http.StatusForbidden, gin.H{
-			"code":    403,
-			"message": "PUBLIC_KEY_REQUIRED",
-			"data":    nil,
-		})
-		return
-	}
-
 	pubKeyBytes, decodeErr := base64.StdEncoding.DecodeString(publicKey)
-	if decodeErr != nil || len(pubKeyBytes) != ed25519.PublicKeySize {
+	if !machineCodePattern.MatchString(machineCode) || decodeErr != nil || len(pubKeyBytes) != ed25519.PublicKeySize {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    400,
-			"message": "PUBLIC_KEY_INVALID",
+			"message": "INVALID_REGISTRATION_PARAMS",
 			"data":    nil,
 		})
 		return
