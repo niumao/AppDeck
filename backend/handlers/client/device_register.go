@@ -34,11 +34,10 @@ func (h *DeviceRegisterHandler) CheckRegistration(c *gin.Context) {
 	// already-deployed clients. machine_code is the device's identity.
 	_ = c.Query("host_id")
 	machineCode := c.Query("machine_code")
-	// public_key is the device's base64 Ed25519 public key, submitted on its first
-	// registration attempt and pinned server-side (see CheckOrRegister). Required for
-	// signed requests to work later, but optional here so legacy devices without a
-	// keypair still register — DeviceAuthMiddleware falls back to the unsigned check
-	// for any device with no public_key on file.
+	// public_key is the device's base64 Ed25519 public key, submitted on every
+	// registration attempt and pinned server-side on first sight (see CheckOrRegister).
+	// Required: a device with no key can never be signature-checked later, so
+	// CheckOrRegister refuses the request outright when this is empty.
 	publicKey := c.Query("public_key")
 
 	if machineCode == "" {
@@ -56,6 +55,14 @@ func (h *DeviceRegisterHandler) CheckRegistration(c *gin.Context) {
 	// Check or register device
 	status, err := h.deviceService.CheckOrRegister(machineCode, ip, publicKey)
 	if err != nil {
+		if err.Error() == "PUBLIC_KEY_REQUIRED" {
+			c.JSON(http.StatusForbidden, gin.H{
+				"code":    403,
+				"message": "PUBLIC_KEY_REQUIRED",
+				"data":    nil,
+			})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
 			"message": "Failed to check device registration",

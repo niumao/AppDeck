@@ -41,7 +41,15 @@ func GetRegisteredDeviceService() *RegisteredDeviceService {
 // finds an empty public_key on an existing row) and never overwritten afterward, so a later
 // request can't hijack an already-keyed device by offering a different key under the same
 // machine_code.
+//
+// publicKey is required: a device that never proves it holds a keypair can never be signature-
+// checked (VerifySignature/HasPublicKey have nothing to pin to), so registering without one is
+// refused outright instead of silently falling back to the unsigned path.
 func (s *RegisteredDeviceService) CheckOrRegister(machineCode, ip, publicKey string) (string, error) {
+	if publicKey == "" {
+		return "", errors.New("PUBLIC_KEY_REQUIRED")
+	}
+
 	ctx := context.Background()
 	device, err := database.DB.RegisteredDevice.Query().Where(registereddevice.MachineCode(machineCode)).Only(ctx)
 
@@ -223,12 +231,24 @@ func (s *RegisteredDeviceService) Create(machineCode, deviceName, remark string)
 		Save(ctx)
 }
 
-// Approve sets device status to "approved"
+// Approve sets device status to "approved". Refuses devices with no pinned public key: approving
+// one anyway would leave HasPublicKey's gate permanently open for that machine_code, since
+// CheckOrRegister is the only place a key ever gets pinned, and an approved device stops hitting
+// the pending-registration path devices normally renew their key through.
 func (s *RegisteredDeviceService) Approve(id string) error {
-	_, err := database.DB.RegisteredDevice.UpdateOneID(id).SetStatus("approved").Save(context.Background())
+	ctx := context.Background()
+	device, err := database.DB.RegisteredDevice.Get(ctx, id)
 	if ent.IsNotFound(err) {
 		return errors.New("DEVICE_NOT_FOUND")
 	}
+	if err != nil {
+		return err
+	}
+	if device.PublicKey == "" {
+		return errors.New("PUBLIC_KEY_REQUIRED")
+	}
+
+	_, err = device.Update().SetStatus("approved").Save(ctx)
 	return err
 }
 

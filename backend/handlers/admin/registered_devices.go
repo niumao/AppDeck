@@ -124,6 +124,14 @@ func (h *RegisteredDevicesHandler) Approve(c *gin.Context) {
 			})
 			return
 		}
+		if errMsg == "PUBLIC_KEY_REQUIRED" {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"code":    400,
+				"message": "Device has no public key on file and cannot be approved",
+				"data":    nil,
+			})
+			return
+		}
 
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
