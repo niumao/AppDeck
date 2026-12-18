@@ -3,6 +3,7 @@ package client
 import (
 	"log"
 	"net/http"
+	"time"
 
 	"appdeck/config"
 	"appdeck/database"
@@ -92,6 +93,7 @@ func (h *DeviceRegisterHandler) CheckRegistration(c *gin.Context) {
 						"session_id":        reconnData.SessionID,
 						"remaining_seconds": reconnData.RemainingSeconds,
 						"balance_cents":     reconnData.BalanceCents,
+						"server_ts":         time.Now().Unix(),
 					}
 				}
 			}

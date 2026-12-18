@@ -929,6 +929,7 @@ func (h *AuthHandler) BindDevice(c *gin.Context) {
 			"remaining_seconds":      remainingSeconds,
 			"balance_source":         balanceSource,
 			"tenant_balance_minutes": tenantBalanceMinutes,
+			"server_ts":              time.Now().Unix(),
 		},
 	})
 
