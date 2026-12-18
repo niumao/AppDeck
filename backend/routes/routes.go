@@ -31,7 +31,9 @@ func Setup(router *gin.Engine, cfg *config.Config, assets *StaticAssets) {
 func setupAPIRoutes(router *gin.Engine, cfg *config.Config) {
 	v1 := router.Group("/api/v1")
 	{
-		v1.GET("/device/register", clientHandlers.NewDeviceRegisterHandler(cfg).CheckRegistration)
+		deviceRegisterHandler := clientHandlers.NewDeviceRegisterHandler(cfg)
+		v1.GET("/device/register", deviceRegisterHandler.CheckRegistration)
+		v1.POST("/device/rotate-key", deviceRegisterHandler.RotateKey)
 		v1.Use(middleware.DeviceAuthMiddleware())
 
 		setupClientAPIRoutes(v1, cfg)

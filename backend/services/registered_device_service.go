@@ -19,6 +19,14 @@ import (
 // without requiring a nonce store.
 const deviceSignatureSkew = 5 * time.Minute
 
+// Sentinel errors for RotatePublicKey, distinguished so the handler can map them to the right
+// HTTP status instead of collapsing every failure into a generic 403/500.
+var (
+	ErrDeviceKeyNotFound        = errors.New("device not found or has no pinned key")
+	ErrRotationSignatureInvalid = errors.New("invalid rotation signature")
+	ErrRotationConflict         = errors.New("public key changed concurrently")
+)
+
 type RegisteredDeviceService struct{}
 
 var registeredDeviceServiceInstance *RegisteredDeviceService
@@ -147,15 +155,76 @@ func (s *RegisteredDeviceService) VerifySignature(machineCode string, timestamp 
 		return false
 	}
 
+	if !withinSignatureSkew(timestamp) {
+		return false
+	}
+
+	message := []byte(fmt.Sprintf("%s|%d", machineCode, timestamp))
+	return verifyEd25519Signature(device.PublicKey, message, signatureB64)
+}
+
+// RotatePublicKey replaces machineCode's pinned public key with newPublicKeyB64. The sole basis
+// for approving the swap is signatureB64: a signature over "machineCode|newPublicKeyB64|timestamp"
+// made with the CURRENTLY pinned (old) private key, proving the request comes from the device that
+// already holds the old key -- the client's local "key is a day old" judgment carries no weight
+// here, it's only what prompts the client to call this endpoint in the first place.
+//
+// The update is optimistically locked: the old public key is part of the WHERE clause, so if two
+// rotation requests race, only the first to commit succeeds and the second affects zero rows
+// (reported as ErrRotationConflict) instead of silently clobbering the winner's new key. There is
+// no grace period -- the old key stops verifying the instant this commits.
+func (s *RegisteredDeviceService) RotatePublicKey(machineCode, newPublicKeyB64 string, timestamp int64, signatureB64 string) error {
+	ctx := context.Background()
+
+	device, err := database.DB.RegisteredDevice.Query().
+		Where(registereddevice.MachineCode(machineCode)).
+		Select(registereddevice.FieldPublicKey).
+		Only(ctx)
+	if err != nil || device.PublicKey == "" {
+		return ErrDeviceKeyNotFound
+	}
+	oldPublicKey := device.PublicKey
+
+	if !withinSignatureSkew(timestamp) {
+		return ErrRotationSignatureInvalid
+	}
+
+	message := []byte(fmt.Sprintf("%s|%s|%d", machineCode, newPublicKeyB64, timestamp))
+	if !verifyEd25519Signature(oldPublicKey, message, signatureB64) {
+		return ErrRotationSignatureInvalid
+	}
+
+	affected, err := database.DB.RegisteredDevice.Update().
+		Where(
+			registereddevice.MachineCode(machineCode),
+			registereddevice.PublicKey(oldPublicKey),
+		).
+		SetPublicKey(newPublicKeyB64).
+		Save(ctx)
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrRotationConflict
+	}
+	return nil
+}
+
+// withinSignatureSkew reports whether timestamp (Unix seconds) falls within deviceSignatureSkew of
+// server time, bounding how long a captured signature stays replayable.
+func withinSignatureSkew(timestamp int64) bool {
 	skew := time.Since(time.Unix(timestamp, 0))
 	if skew < 0 {
 		skew = -skew
 	}
-	if skew > deviceSignatureSkew {
-		return false
-	}
+	return skew <= deviceSignatureSkew
+}
 
-	pubKeyBytes, err := base64.StdEncoding.DecodeString(device.PublicKey)
+// verifyEd25519Signature checks signatureB64 against message using the base64-encoded Ed25519
+// public key pubKeyB64. Shared by VerifySignature (request auth) and RotatePublicKey (key-change
+// proof) so both go through the same decode/length/verify path.
+func verifyEd25519Signature(pubKeyB64 string, message []byte, signatureB64 string) bool {
+	pubKeyBytes, err := base64.StdEncoding.DecodeString(pubKeyB64)
 	if err != nil || len(pubKeyBytes) != ed25519.PublicKeySize {
 		return false
 	}
@@ -165,7 +234,6 @@ func (s *RegisteredDeviceService) VerifySignature(machineCode string, timestamp 
 		return false
 	}
 
-	message := []byte(fmt.Sprintf("%s|%d", machineCode, timestamp))
 	return ed25519.Verify(ed25519.PublicKey(pubKeyBytes), message, sigBytes)
 }
 
