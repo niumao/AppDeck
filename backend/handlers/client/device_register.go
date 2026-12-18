@@ -1,8 +1,11 @@
 package client
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"log"
 	"net/http"
+	"regexp"
 	"time"
 
 	"appdeck/config"
@@ -11,6 +14,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+// machineCodePattern restricts machine_code to a safe, delimiter-free charset.
+// It's embedded unescaped into ":"-delimited strings elsewhere (e.g.
+// AuthService.processParametricBind's "bind:{machine_code}:{timestamp}" scene
+// string), so a ':' in the value would corrupt that parse; this also matches
+// the real-world shape of the value (Android ANDROID_ID or a hex/UUID
+// fallback -- see DeviceIdentity.kt on the client).
+var machineCodePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,255}$`)
 
 type DeviceRegisterHandler struct {
 	deviceService      *services.RegisteredDeviceService
@@ -37,7 +48,7 @@ func (h *DeviceRegisterHandler) CheckRegistration(c *gin.Context) {
 	// public_key is the device's base64 Ed25519 public key, submitted on every
 	// registration attempt and pinned server-side on first sight (see CheckOrRegister).
 	// Required: a device with no key can never be signature-checked later, so
-	// CheckOrRegister refuses the request outright when this is empty.
+	// it's rejected outright here, before CheckOrRegister ever sees it.
 	publicKey := c.Query("public_key")
 
 	if machineCode == "" {
@@ -49,20 +60,40 @@ func (h *DeviceRegisterHandler) CheckRegistration(c *gin.Context) {
 		return
 	}
 
+	if !machineCodePattern.MatchString(machineCode) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code":    400,
+			"message": "MACHINE_CODE_INVALID",
+			"data":    nil,
+		})
+		return
+	}
+
+	if publicKey == "" {
+		c.JSON(http.StatusForbidden, gin.H{
+			"code":    403,
+			"message": "PUBLIC_KEY_REQUIRED",
+			"data":    nil,
+		})
+		return
+	}
+
+	pubKeyBytes, decodeErr := base64.StdEncoding.DecodeString(publicKey)
+	if decodeErr != nil || len(pubKeyBytes) != ed25519.PublicKeySize {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code":    400,
+			"message": "PUBLIC_KEY_INVALID",
+			"data":    nil,
+		})
+		return
+	}
+
 	// Get client IP
 	ip := c.ClientIP()
 
 	// Check or register device
 	status, err := h.deviceService.CheckOrRegister(machineCode, ip, publicKey)
 	if err != nil {
-		if err.Error() == "PUBLIC_KEY_REQUIRED" {
-			c.JSON(http.StatusForbidden, gin.H{
-				"code":    403,
-				"message": "PUBLIC_KEY_REQUIRED",
-				"data":    nil,
-			})
-			return
-		}
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
 			"message": "Failed to check device registration",

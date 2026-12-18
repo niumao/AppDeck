@@ -42,14 +42,11 @@ func GetRegisteredDeviceService() *RegisteredDeviceService {
 // request can't hijack an already-keyed device by offering a different key under the same
 // machine_code.
 //
-// publicKey is required: a device that never proves it holds a keypair can never be signature-
-// checked (VerifySignature/HasPublicKey have nothing to pin to), so registering without one is
-// refused outright instead of silently falling back to the unsigned path.
+// publicKey is required and must already be a valid base64-encoded Ed25519 key -- the caller
+// (handlers/client/device_register.go CheckRegistration) validates presence/format/length before
+// calling this, since a device that never proves it holds a keypair can never be signature-checked
+// (VerifySignature/HasPublicKey have nothing to pin to).
 func (s *RegisteredDeviceService) CheckOrRegister(machineCode, ip, publicKey string) (string, error) {
-	if publicKey == "" {
-		return "", errors.New("PUBLIC_KEY_REQUIRED")
-	}
-
 	ctx := context.Background()
 	device, err := database.DB.RegisteredDevice.Query().Where(registereddevice.MachineCode(machineCode)).Only(ctx)
 
